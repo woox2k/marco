@@ -5,6 +5,10 @@ from it are unofficial and provided as-is, without warranty. Use them at your
 own risk. We take no responsibility if your computer catches fire, attracts
 Ram Saltman, or does anything else unexpected.
 
+Arch Linux x86_64 package: https://github.com/woox2k/marco/raw/refs/heads/fullscreen-monitor-move/packaging/arch/marco-1.29.0-2.1-x86_64.pkg.tar.zst
+Build from source: run makepkg -si in packaging/arch.
+SHA-256: c934a2c489790c94ca53897a10386dfb03816eff3fa3a1582c305e2550922dc4
+
 Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=master)](https://travis-ci.org/mate-desktop/marco)
 ===
 
