@@ -2872,6 +2872,44 @@ meta_window_move_to_monitor(MetaWindow *window,
 {
   MetaRectangle target_rect;
 
+  if (window->fullscreen)
+    {
+      const MetaXineramaScreenInfo *restore_monitor;
+      int i;
+
+      /* Move the window's restored geometry along with the fullscreen window.
+       * For a spanning window, the restore monitor may differ from from_monitor.
+       */
+      restore_monitor = meta_screen_get_xinerama_for_rect (window->screen,
+                                                          &window->saved_rect);
+      meta_window_transform_to_monitor (&window->saved_rect,
+                                        &restore_monitor->rect,
+                                        &to_monitor->rect);
+      meta_window_transform_to_monitor (&window->user_rect,
+                                        &restore_monitor->rect,
+                                        &to_monitor->rect);
+
+      if (META_WINDOW_TILED (window))
+        window->tile_monitor_number = to_monitor->number;
+
+      /* An explicit EWMH monitor selection overrides the proposed geometry.
+       * A user-directed move replaces that selection with the destination.
+       */
+      if (window->fullscreen_monitors[0] != -1)
+        {
+          for (i = 0; i < G_N_ELEMENTS (window->fullscreen_monitors); i++)
+            window->fullscreen_monitors[i] = to_monitor->number;
+
+          set_net_wm_state (window);
+        }
+
+      target_rect = to_monitor->rect;
+      meta_window_move_resize (window, FALSE,
+                               target_rect.x, target_rect.y,
+                               target_rect.width, target_rect.height);
+      return;
+    }
+
   if(META_WINDOW_TILED (window))
     {
       window->tile_monitor_number = to_monitor->number;
