@@ -1,3 +1,10 @@
+## Vibecoded patch and unofficial packages
+
+This patch was vibecoded with ChatGPT. This branch and any Arch packages built
+from it are unofficial and provided as-is, without warranty. Use them at your
+own risk. We take no responsibility if your computer catches fire, attracts
+Ram Saltman, or does anything else unexpected.
+
 Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=master)](https://travis-ci.org/mate-desktop/marco)
 ===
 
