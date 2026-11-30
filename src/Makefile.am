@@ -86,6 +86,8 @@ libmarco_private_la_SOURCES=			\
 	core/window-props.h \
 	core/window.c \
 	core/window-private.h \
+	core/window-rules.c \
+	core/window-rules.h \
 	include/window.h \
 	core/workspace.c \
 	core/workspace.h \

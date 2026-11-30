@@ -46,6 +46,7 @@ typedef enum {
 	MENU_ITEM_CHECKBOX,
 	MENU_ITEM_RADIOBUTTON,
 	MENU_ITEM_WORKSPACE_LIST,
+	MENU_ITEM_RULES_LIST,
 } MetaMenuItemType;
 
 struct _MenuItem {
@@ -98,6 +99,7 @@ static MenuItem menuitems[] = {
 	/* Translators: Translate this string the same way as you do in libwnck! */
 	{META_MENU_OP_MOVE_DOWN, MENU_ITEM_NORMAL, NULL, FALSE, N_("Move to Workspace _Down")},
 	{0, MENU_ITEM_WORKSPACE_LIST, NULL, FALSE, NULL},
+	{META_MENU_OP_RULES, MENU_ITEM_RULES_LIST, NULL, FALSE, NULL},
 	{0, MENU_ITEM_SEPARATOR, NULL, FALSE, NULL}, /* separator */
 	/* Translators: Translate this string the same way as you do in libwnck! */
 	{META_MENU_OP_DELETE, MENU_ITEM_IMAGE, MARCO_STOCK_DELETE, FALSE, N_("_Close")}
@@ -129,6 +131,12 @@ static void activate_cb(GtkWidget* menuitem, gpointer data)
   g_return_if_fail (GTK_IS_WIDGET (menuitem));
 
   md = data;
+
+  /* Changing a radio selection also activates the previously selected row
+   * to clear it. Only dispatch the row that ended up selected. */
+  if (GTK_IS_RADIO_MENU_ITEM (menuitem) &&
+      !gtk_check_menu_item_get_active (GTK_CHECK_MENU_ITEM (menuitem)))
+    return;
 
   meta_frames_notify_menu_hide (md->menu->frames);
 
@@ -269,7 +277,8 @@ static GtkWidget* menu_item_new(MenuItem* menuitem, int workspace_id)
 		gtk_check_menu_item_set_draw_as_radio (GTK_CHECK_MENU_ITEM (mi), TRUE);
 		gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (mi), menuitem->checked);
 	}
-	else if (menuitem->type == MENU_ITEM_WORKSPACE_LIST)
+	else if (menuitem->type == MENU_ITEM_WORKSPACE_LIST ||
+	         menuitem->type == MENU_ITEM_RULES_LIST)
 	{
 		return NULL;
 	}
@@ -292,10 +301,122 @@ static GtkWidget* menu_item_new(MenuItem* menuitem, int workspace_id)
 	return mi;
 }
 
+static void
+append_rule_item (GtkWidget *shell, GtkWidget *row, MetaWindowMenu *menu, MetaMenuOp op)
+{
+  MenuData *data = g_new (MenuData, 1);
+  data->menu = menu;
+  data->op = op;
+  g_signal_connect_data (row, "activate", G_CALLBACK (activate_cb), data,
+                         (GClosureNotify) g_free, 0);
+  gtk_menu_shell_append (GTK_MENU_SHELL (shell), row);
+  gtk_widget_show (row);
+}
+
+static void
+append_rule_group (GtkWidget *shell, MetaWindowMenu *menu, const char *label,
+                   const char *first_label, MetaMenuOp first,
+                   const char *second_label, MetaMenuOp second,
+                   MetaMenuOp checked, MetaMenuOp insensitive)
+{
+  GtkWidget *item = gtk_menu_item_new_with_mnemonic (label);
+  GtkWidget *group = gtk_menu_new ();
+  GtkWidget *a = gtk_radio_menu_item_new_with_mnemonic (NULL, first_label);
+  GtkWidget *b = gtk_radio_menu_item_new_with_mnemonic_from_widget (GTK_RADIO_MENU_ITEM (a),
+                                                                second_label);
+  gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), group);
+  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM ((checked & second) ? b : a), TRUE);
+  gtk_widget_set_sensitive (a, !(insensitive & first));
+  gtk_widget_set_sensitive (b, !(insensitive & second));
+  gtk_widget_set_sensitive (item, (insensitive & (first | second)) != (first | second));
+  append_rule_item (group, a, menu, first);
+  append_rule_item (group, b, menu, second);
+  gtk_menu_shell_append (GTK_MENU_SHELL (shell), item);
+  gtk_widget_show (item);
+}
+
+static GtkWidget *
+window_settings_item (MetaWindowMenu *menu, MetaMenuOp checked_rules,
+                      MetaMenuOp insensitive)
+{
+  gboolean can_save = !(insensitive & META_MENU_OP_RULES);
+  static const struct
+  {
+    MetaMenuOp op;
+    const char *label;
+  } options[] = {
+    { META_MENU_OP_RULE_SIZE, N_("Remember Size") },
+    { META_MENU_OP_RULE_POSITION, N_("Remember Position and Monitor") },
+    { META_MENU_OP_RULE_WORKSPACE, N_("Remember Workspace") },
+    { META_MENU_OP_RULE_MAXIMIZED, N_("Open Maximized") },
+    { META_MENU_OP_RULE_BORDERLESS, N_("Hide Title Bar and Borders") },
+    { META_MENU_OP_RULE_FORGET, N_("Forget Saved Settings") }
+  };
+  GtkWidget *item = gtk_menu_item_new_with_mnemonic (_("Window Settin_gs"));
+  GtkWidget *submenu = gtk_menu_new ();
+
+  gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), submenu);
+  if (!can_save)
+    {
+      GtkWidget *notice = gtk_menu_item_new_with_label (
+          (insensitive & META_MENU_OP_RULE_IDENTITY)
+          ? _("This window has no usable application identity")
+          : _("Another matching window was opened first"));
+      gtk_widget_set_sensitive (notice, FALSE);
+      gtk_menu_shell_append (GTK_MENU_SHELL (submenu), notice);
+      gtk_widget_show (notice);
+    }
+
+  for (guint i = 0; i < G_N_ELEMENTS (options); i++)
+    {
+      GtkWidget *row;
+
+      if (options[i].op == META_MENU_OP_RULE_FORGET)
+        {
+          GtkWidget *separator = gtk_separator_menu_item_new ();
+          gtk_menu_shell_append (GTK_MENU_SHELL (submenu), separator);
+          gtk_widget_show (separator);
+          row = gtk_menu_item_new_with_label (_(options[i].label));
+          gtk_widget_set_sensitive (row, !(insensitive & META_MENU_OP_RULE_FORGET));
+        }
+      else
+        {
+          row = gtk_check_menu_item_new_with_label (_(options[i].label));
+          gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (row),
+                                          (checked_rules & options[i].op) != 0);
+        }
+
+      if (!can_save)
+        gtk_widget_set_sensitive (row, FALSE);
+
+      append_rule_item (submenu, row, menu, options[i].op);
+    }
+
+  append_rule_group (submenu, menu, _("Match _By"),
+                     _("App Window Identity"), META_MENU_OP_RULE_IDENTITY,
+                     _("_Exact Window Title"), META_MENU_OP_RULE_TITLE,
+                     checked_rules, insensitive);
+  append_rule_group (submenu, menu, _("Apply _To"),
+                     _("First Matching Window"), META_MENU_OP_RULE_FIRST,
+                     _("_All Matching Windows"), META_MENU_OP_RULE_ALL,
+                     checked_rules, insensitive);
+
+  if (!can_save && !(insensitive & META_MENU_OP_RULE_CLAIM))
+    append_rule_item (submenu, gtk_menu_item_new_with_label (_("Use This Window for Saved Settings")),
+                      menu, META_MENU_OP_RULE_CLAIM);
+  if (can_save && (checked_rules & (META_MENU_OP_RULE_SIZE | META_MENU_OP_RULE_POSITION |
+                                    META_MENU_OP_RULE_WORKSPACE)))
+    append_rule_item (submenu, gtk_menu_item_new_with_label (_("Save Current Size and Placement")),
+                      menu, META_MENU_OP_RULE_SAVE);
+
+  return item;
+}
+
 MetaWindowMenu*
 meta_window_menu_new   (MetaFrames         *frames,
                         MetaMenuOp          ops,
                         MetaMenuOp          insensitive,
+                        MetaMenuOp          checked_rules,
                         Window              client_xwindow,
                         unsigned long       active_workspace,
                         int                 n_workspaces,
@@ -430,6 +551,8 @@ meta_window_menu_new   (MetaFrames         *frames,
                 else
                   meta_verbose ("not creating workspace menu\n");
             }
+          else if (menuitem.type == MENU_ITEM_RULES_LIST)
+            mi = window_settings_item (menu, checked_rules, insensitive);
           else if (menuitem.type != MENU_ITEM_SEPARATOR)
             {
               MenuData *md;

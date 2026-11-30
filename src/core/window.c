@@ -28,6 +28,7 @@
 #include <glib/gi18n-lib.h>
 
 #include "window-private.h"
+#include "window-rules.h"
 #include "edge-resistance.h"
 #include "util.h"
 #include "frame-private.h"
@@ -632,6 +633,9 @@ meta_window_new_with_attrs (MetaDisplay       *display,
   update_sm_hints (window); /* must come after transient_for */
   meta_window_update_role (window);
   meta_window_update_net_wm_type (window);
+  meta_window_rules_load (window);
+  if (window->rules_flags & META_MENU_OP_RULE_BORDERLESS)
+    recalc_window_features (window);
   meta_window_update_icon_now (window);
 
   if (window->initially_iconic)
@@ -658,6 +662,29 @@ meta_window_new_with_attrs (MetaDisplay       *display,
    * based on startup notification
    */
   meta_screen_apply_startup_properties (window->screen, window);
+
+  if (window->rules_sticky)
+    {
+      window->initial_workspace = (int) 0xFFFFFFFF;
+      window->initial_workspace_set = TRUE;
+    }
+  else if (window->rules_workspace >= 0 &&
+      (window->rules_flags & META_MENU_OP_RULE_WORKSPACE))
+    {
+      if (meta_screen_get_workspace_by_index (window->screen, window->rules_workspace))
+        {
+          window->initial_workspace = window->rules_workspace;
+          window->initial_workspace_set = TRUE;
+        }
+      else
+        window->rules_workspace_missing = TRUE;
+    }
+
+  if ((window->rules_flags & META_MENU_OP_RULE_MAXIMIZED) && window->has_maximize_func)
+    {
+      window->maximize_horizontally_after_placement = TRUE;
+      window->maximize_vertically_after_placement = TRUE;
+    }
 
   /* Try to get a "launch timestamp" for the window.  If the window is
    * a transient, we'd like to be able to get a last-usage timestamp
@@ -915,7 +942,11 @@ meta_window_apply_session_info (MetaWindow *window,
 	}
     }
 
-  if (info->on_all_workspaces_set)
+  gboolean use_saved_workspace = window->rules_workspace >= 0 &&
+    (window->rules_flags & META_MENU_OP_RULE_WORKSPACE) &&
+    !window->rules_workspace_missing;
+
+  if (info->on_all_workspaces_set && !use_saved_workspace && !window->rules_sticky)
     {
       window->on_all_workspaces = info->on_all_workspaces;
       meta_topic (META_DEBUG_SM,
@@ -923,7 +954,7 @@ meta_window_apply_session_info (MetaWindow *window,
                   window->on_all_workspaces, window->desc);
     }
 
-  if (info->workspace_indices)
+  if (info->workspace_indices && !use_saved_workspace && !window->rules_sticky)
     {
       GSList *tmp;
       GSList *spaces;
@@ -973,6 +1004,7 @@ meta_window_apply_session_info (MetaWindow *window,
   if (info->geometry_set)
     {
       int x, y, w, h;
+      MetaRectangle rect;
       MetaMoveResizeFlags flags;
 
       window->placed = TRUE; /* don't do placement algorithms later */
@@ -993,10 +1025,15 @@ meta_window_apply_session_info (MetaWindow *window,
                   x, y, w, h, window->desc);
 
       flags = META_DO_GRAVITY_ADJUST | META_IS_MOVE_ACTION | META_IS_RESIZE_ACTION;
+      rect = (MetaRectangle) { x, y, w, h };
+      meta_window_rules_apply_geometry (window, &rect);
+      if (window->rules_flags & META_MENU_OP_RULE_POSITION && window->rules_monitor &&
+          !window->rules_monitor_missing)
+        flags &= ~META_DO_GRAVITY_ADJUST;
       meta_window_move_resize_internal (window,
                                         flags,
                                         window->size_hints.win_gravity,
-                                        x, y, w, h);
+                                        rect.x, rect.y, rect.width, rect.height);
     }
 }
 
@@ -1007,6 +1044,8 @@ meta_window_free (MetaWindow  *window,
   GList *tmp;
 
   meta_verbose ("Unmanaging 0x%lx\n", window->xwindow);
+
+  meta_window_rules_save (window);
 
   if (window->display->compositor)
     meta_compositor_free_window (window->display->compositor, window);
@@ -6726,7 +6765,8 @@ recalc_window_features (MetaWindow *window)
   old_always_sticky = window->always_sticky;
 
   /* Use MWM hints initially */
-  window->decorated = window->mwm_decorated;
+  window->decorated = window->mwm_decorated &&
+                      !(window->rules_flags & META_MENU_OP_RULE_BORDERLESS);
   window->border_only = window->mwm_border_only;
   window->has_close_func = window->mwm_has_close_func;
   window->has_minimize_func = window->mwm_has_minimize_func;
@@ -7002,10 +7042,12 @@ menu_callback (MetaWindowMenu *menu,
 
         case META_MENU_OP_STICK:
           meta_window_stick (window);
+          meta_window_rules_set_sticky (window);
           break;
 
         case META_MENU_OP_UNSTICK:
           meta_window_unstick (window);
+          meta_window_rules_set_sticky (window);
           break;
 
         case META_MENU_OP_ABOVE:
@@ -7028,6 +7070,33 @@ menu_callback (MetaWindowMenu *menu,
                                      META_GRAB_OP_KEYBOARD_RESIZING_UNKNOWN,
                                      TRUE,
                                      timestamp);
+          break;
+
+        case META_MENU_OP_RULE_SIZE:
+        case META_MENU_OP_RULE_POSITION:
+        case META_MENU_OP_RULE_WORKSPACE:
+        case META_MENU_OP_RULE_MAXIMIZED:
+        case META_MENU_OP_RULE_BORDERLESS:
+        case META_MENU_OP_RULE_IDENTITY:
+        case META_MENU_OP_RULE_TITLE:
+        case META_MENU_OP_RULE_FIRST:
+        case META_MENU_OP_RULE_ALL:
+        case META_MENU_OP_RULE_SAVE:
+        case META_MENU_OP_RULE_CLAIM:
+        case META_MENU_OP_RULE_FORGET:
+          {
+            gboolean was_decorated = window->decorated;
+            meta_window_rules_toggle (window, op);
+            recalc_window_features (window);
+            if (window->decorated != was_decorated)
+              {
+                if (window->decorated)
+                  meta_window_ensure_frame (window);
+                else
+                  meta_window_destroy_frame (window);
+                meta_window_queue (window, META_QUEUE_MOVE_RESIZE);
+              }
+          }
           break;
 
         case META_MENU_OP_RECOVER:
@@ -7072,6 +7141,7 @@ meta_window_show_menu (MetaWindow *window,
 {
   MetaMenuOp ops;
   MetaMenuOp insensitive;
+  MetaMenuOp checked_rules = META_MENU_OP_NONE;
   MetaWindowMenu *menu;
   MetaWorkspaceLayout layout;
   int n_workspaces;
@@ -7088,6 +7158,12 @@ meta_window_show_menu (MetaWindow *window,
   insensitive = META_MENU_OP_NONE;
 
   ops |= (META_MENU_OP_DELETE | META_MENU_OP_MINIMIZE | META_MENU_OP_MOVE | META_MENU_OP_RESIZE);
+  if (window->type == META_WINDOW_NORMAL || window->type == META_WINDOW_DIALOG ||
+      window->type == META_WINDOW_MODAL_DIALOG)
+    {
+      ops |= META_MENU_OP_RULES;
+      checked_rules = meta_window_rules_menu (window, &insensitive);
+    }
 
   if (!meta_window_titlebar_is_onscreen (window) &&
       window->type != META_WINDOW_DOCK &&
@@ -7179,6 +7255,7 @@ meta_window_show_menu (MetaWindow *window,
                              window->xwindow,
                              ops,
                              insensitive,
+                             checked_rules,
                              meta_window_get_net_wm_desktop (window),
                              meta_screen_get_n_workspaces (window->screen),
                              menu_callback,
@@ -9089,6 +9166,11 @@ meta_window_finalize (GObject *object)
   g_clear_pointer (&window->gtk_theme_variant, g_free);
   g_clear_pointer (&window->gtk_application_id, g_free);
   g_clear_pointer (&window->bamf_desktop_file, g_free);
+
+  g_free (window->rules_title);
+  g_free (window->rules_base_key);
+  g_free (window->rules_key);
+  g_free (window->rules_monitor);
 
   G_OBJECT_CLASS (meta_window_parent_class)->finalize (object);
 }

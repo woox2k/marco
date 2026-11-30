@@ -27,6 +27,7 @@
 
 #include <config.h>
 #include "constraints.h"
+#include "window-rules.h"
 #include "workspace.h"
 #include "place.h"
 #include "prefs.h"
@@ -505,6 +506,9 @@ place_window_if_needed(MetaWindow     *window,
 
       meta_window_place (window, info->borders, info->orig.x, info->orig.y,
                          &placed_rect.x, &placed_rect.y);
+      placed_rect.width = info->current.width;
+      placed_rect.height = info->current.height;
+      meta_window_rules_apply_geometry (window, &placed_rect);
       did_placement = TRUE;
 
       /* placing the window may have changed the xinerama.  Find the
@@ -521,8 +525,7 @@ place_window_if_needed(MetaWindow     *window,
         meta_workspace_get_onxinerama_region (cur_workspace,
                                               xinerama_info->number);
 
-      info->current.x = placed_rect.x;
-      info->current.y = placed_rect.y;
+      info->current = placed_rect;
 
       /* Since we just barely placed the window, there's no reason to
        * consider any of the directions fixed.

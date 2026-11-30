@@ -1,7 +1,62 @@
+> **Vibecoded with ChatGPT.** This patch and its unofficial Arch package are provided as-is, without warranty. We take no responsibility if your computer catches fire, attracts Ram Saltman, or does anything else unexpected.
+
+[Download the Arch x86_64 package](packaging/arch/marco-1.29.0-2.4-x86_64.pkg.tar.zst) · [PKGBUILD and patches](packaging/arch)
+
 Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=master)](https://travis-ci.org/mate-desktop/marco)
 ===
 
 MATE Marco is a fork of GNOME Metacity.
+
+WINDOW SETTINGS (X11)
+===
+
+Open **Alt+Space → Window Settings** on the first matching window to save its
+size, position and monitor, or workspace. **Open Maximized** applies on the next
+open. The unmaximize size comes from the saved normal size when enabled.
+**Hide Title Bar and Borders** takes effect immediately for decorations drawn
+by Marco. Alt+Space still opens the menu on a borderless window.
+**Always on Visible Workspace** stays in the main window menu. Marco remembers
+that choice for the first matching window even if Remember Workspace is off.
+**Only on This Workspace** clears the sticky choice. **Forget Saved Settings**
+clears the whole profile.
+
+**Match By → App Window Identity** uses the instance and class from `WM_CLASS`,
+the optional `WM_WINDOW_ROLE`, and the window type (normal, dialog, or modal).
+**Exact Window Title** adds the current X11 title to that identity and selects
+a separate profile to edit. When a window opens, an exact-title profile takes
+precedence over the generic profile. Later title changes leave the selected
+profile in place. Use **Forget Saved Settings** on an exact-title profile to
+remove it and let future matching windows use the generic profile.
+
+**Apply To → First Matching Window** is the default. Additional matching
+windows open normally. If the first closes while another remains open,
+**Use This Window for Saved Settings** lets you configure the remaining one.
+**All Matching Windows** applies the profile to every future matching window.
+To update its geometry, arrange one window and choose **Save Current Size and
+Placement**. Closing a window using a shared profile leaves the saved values
+as they are. Changing the match or scope affects how future windows open.
+
+Profiles are stored in `${XDG_CONFIG_HOME:-~/.config}/marco/window-rules.ini`.
+Edit the file while the matching windows are closed. Group names contain the
+percent-escaped instance, class, role, and type separated by `|`, for example
+`[test-window|TestBrowser|browser|normal]`. Exact-title profiles append
+`|title=Tool%20Window` (using the percent-escaped X11 title). Shared
+profiles set `apply-to-all=true`. Workspace indices start at zero.
+Geometry is in pixels relative to the monitor's work area. The monitor field
+uses the RandR connector name when available, with a Xinerama index as the
+fallback. If the saved monitor or workspace is unavailable at open time,
+Marco uses normal placement and keeps the saved preference.
+
+### Save Current Size and Placement
+
+Turning on a Remember option captures its current value. In First Matching
+Window mode the enabled values are also updated when that window closes.
+In All Matching Windows mode closing windows does not update the profile,
+so a loading screen cannot replace the main window’s geometry. After moving,
+resizing, or changing the workspace of the window you want as the template,
+choose **Save Current Size and Placement**. It updates only the enabled size,
+position and monitor, and workspace options. It does not change other open
+windows. You can also use it to save immediately in First Matching Window mode.
 
 COMPILING MARCO
 ===

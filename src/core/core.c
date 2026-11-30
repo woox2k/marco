@@ -644,6 +644,19 @@ meta_core_get_menu_accelerator (MetaMenuOp           menu_op,
     case META_MENU_OP_MOVE_DOWN:
       name = "move-to-workspace-down";
       break;
+    case META_MENU_OP_RULES:
+    case META_MENU_OP_RULE_SIZE:
+    case META_MENU_OP_RULE_POSITION:
+    case META_MENU_OP_RULE_WORKSPACE:
+    case META_MENU_OP_RULE_MAXIMIZED:
+    case META_MENU_OP_RULE_BORDERLESS:
+    case META_MENU_OP_RULE_IDENTITY:
+    case META_MENU_OP_RULE_TITLE:
+    case META_MENU_OP_RULE_FIRST:
+    case META_MENU_OP_RULE_ALL:
+    case META_MENU_OP_RULE_SAVE:
+    case META_MENU_OP_RULE_CLAIM:
+    case META_MENU_OP_RULE_FORGET:
     case META_MENU_OP_RECOVER:
       /* No keybinding for this one */
       break;

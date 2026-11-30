@@ -126,6 +126,20 @@ struct _MetaWindow
   /* NOTE these five are not in UTF-8, we just treat them as random
    * binary data
    */
+  char *rules_title;
+  char *rules_base_key;
+  char *rules_key;
+  char *rules_monitor;
+  MetaMenuOp rules_flags;
+  MetaRectangle rules_rect;
+  int rules_workspace;
+  gboolean rules_primary;
+  gboolean rules_save_on_close;
+  gboolean rules_sticky;
+  gboolean rules_geometry_pending;
+  gboolean rules_monitor_missing;
+  gboolean rules_workspace_missing;
+
   char *res_class;
   char *res_name;
   char *role;

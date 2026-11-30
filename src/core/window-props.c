@@ -599,6 +599,8 @@ set_window_title (MetaWindow *window,
                     title,
                     window->display->atom__NET_WM_VISIBLE_NAME,
                     &window->title);
+  g_free (window->rules_title);
+  window->rules_title = g_strdup (title);
   window->using_net_wm_visible_name = (modified != FALSE);
 
   /* strndup is a hack since GNU libc has broken %.10s */
