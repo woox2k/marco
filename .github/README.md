@@ -27,8 +27,10 @@ The download above is the fullscreen-monitor build (2.1). The Window Settings fe
 
 Focus a window and open **Alt+Space → Window Settings**. You can remember its size, position and monitor, or workspace, make it open maximized, or hide Marco’s title bar and borders. **Always on Visible Workspace** is still in the main window menu. **Forget Saved Settings** clears the selected profile.
 
-- **Steam and Friends List:** On each window, choose **Match By → Exact Window Title** before setting up the profile. Marco matches the app’s X11 identity plus the exact title. An exact-title profile takes precedence over the generic profile when the window opens.
-- **Discord:** Use **Match By → App Window Identity** and **Apply To → All Matching Windows**. The app identity consists of both parts of `WM_CLASS`, the window role if supplied, and the window type. Changing channels does not change the selected profile.
+- **Match By → App Window Identity:** Use this when titles change with the active document, tab, or conversation. Marco matches both parts of `WM_CLASS`, the window role if supplied, and the window type.
+- **Match By → Exact Window Title:** Use this when windows share the same app identity but have distinct, stable titles and need separate settings. An exact-title profile takes precedence over the generic profile when the window opens.
+- **Apply To → First Matching Window:** Use this when you want a profile for your main window and want additional matching windows to open with their usual settings.
+- **Apply To → All Matching Windows:** Use this when every matching window should inherit the same profile, even if a loading window opens before the main one.
 
 ### Save Current Size and Placement
 
