@@ -7072,6 +7072,10 @@ menu_callback (MetaWindowMenu *menu,
                                      timestamp);
           break;
 
+        case META_MENU_OP_RULE_OPEN_CONFIG:
+          meta_window_rules_open_config ();
+          break;
+
         case META_MENU_OP_RULE_SIZE:
         case META_MENU_OP_RULE_POSITION:
         case META_MENU_OP_RULE_WORKSPACE:

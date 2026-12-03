@@ -1,6 +1,9 @@
 /* Persistent settings for the first managed window with a given X11 identity. */
 
 #include <config.h>
+#include <errno.h>
+#include <gio/gio.h>
+#include <glib/gi18n-lib.h>
 
 #include "window-rules.h"
 #include "workspace.h"
@@ -81,6 +84,33 @@ static char *
 rules_path (void)
 {
   return g_build_filename (g_get_user_config_dir (), "marco", "window-rules.ini", NULL);
+}
+
+static void
+config_folder_opened (GObject *source, GAsyncResult *result, gpointer data)
+{
+  g_autoptr(GError) error = NULL;
+
+  if (!g_app_info_launch_default_for_uri_finish (result, &error))
+    meta_warning (_("Cannot open window settings folder: %s\n"), error->message);
+}
+
+void
+meta_window_rules_open_config (void)
+{
+  g_autofree char *path = rules_path ();
+  g_autofree char *dir = g_path_get_dirname (path);
+  g_autoptr(GFile) folder = g_file_new_for_path (dir);
+  g_autofree char *uri = g_file_get_uri (folder);
+
+  if (g_mkdir_with_parents (dir, 0700) < 0)
+    {
+      meta_warning (_("Cannot create window settings folder %s: %s\n"),
+                    dir, g_strerror (errno));
+      return;
+    }
+
+  g_app_info_launch_default_for_uri_async (uri, NULL, NULL, config_folder_opened, NULL);
 }
 
 static char *
@@ -343,8 +373,7 @@ meta_window_rules_menu (MetaWindow *window, MetaMenuOp *insensitive)
 void
 meta_window_rules_save (MetaWindow *window)
 {
-  if (!window->rules_primary || !window->rules_save_on_close ||
-      (!window->rules_flags && !window->rules_sticky))
+  if (!window->rules_primary || !window->rules_save_on_close)
     return;
 
   g_autofree char *path = rules_path ();
@@ -352,6 +381,12 @@ meta_window_rules_save (MetaWindow *window)
   if (!load_rules (rules, path) || profile_applies_to_all (window, rules) ||
       !g_key_file_has_group (rules, window->rules_key))
     return;
+
+  /* Another matching window may have edited the profile while it was
+   * shared. Save placement using the current options, not this window's
+   * snapshot from when it was mapped. */
+  window->rules_flags = profile_flags (window, rules);
+  window->rules_sticky = profile_sticky (window, rules);
 
   if (window->rules_sticky || (window->rules_flags & META_MENU_OP_RULE_WORKSPACE))
     window->rules_sticky = window->on_all_workspaces;

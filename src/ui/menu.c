@@ -392,6 +392,9 @@ window_settings_item (MetaWindowMenu *menu, MetaMenuOp checked_rules,
       append_rule_item (submenu, row, menu, options[i].op);
     }
 
+  append_rule_item (submenu, gtk_menu_item_new_with_mnemonic (_("Open _Config Folder")),
+                    menu, META_MENU_OP_RULE_OPEN_CONFIG);
+
   append_rule_group (submenu, menu, _("Match _By"),
                      _("App Window Identity"), META_MENU_OP_RULE_IDENTITY,
                      _("_Exact Window Title"), META_MENU_OP_RULE_TITLE,

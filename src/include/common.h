@@ -87,7 +87,8 @@ typedef enum
   META_MENU_OP_RULE_FIRST = 1 << 27,
   META_MENU_OP_RULE_ALL = 1 << 28,
   META_MENU_OP_RULE_SAVE = 1 << 29,
-  META_MENU_OP_RULE_CLAIM = 1 << 30
+  META_MENU_OP_RULE_CLAIM = 1 << 30,
+  META_MENU_OP_RULE_OPEN_CONFIG = 1u << 31
 } MetaMenuOp;
 
 typedef struct _MetaWindowMenu MetaWindowMenu;

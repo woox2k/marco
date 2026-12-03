@@ -656,6 +656,7 @@ meta_core_get_menu_accelerator (MetaMenuOp           menu_op,
     case META_MENU_OP_RULE_ALL:
     case META_MENU_OP_RULE_SAVE:
     case META_MENU_OP_RULE_CLAIM:
+    case META_MENU_OP_RULE_OPEN_CONFIG:
     case META_MENU_OP_RULE_FORGET:
     case META_MENU_OP_RECOVER:
       /* No keybinding for this one */

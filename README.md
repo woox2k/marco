@@ -1,6 +1,6 @@
 > **Vibecoded with ChatGPT.** This patch and its unofficial Arch package are provided as-is, without warranty. We take no responsibility if your computer catches fire, attracts Ram Saltman, or does anything else unexpected.
 
-[Download the Arch x86_64 package](packaging/arch/marco-1.29.0-2.4-x86_64.pkg.tar.zst) · [PKGBUILD and patches](packaging/arch)
+[Download the Arch x86_64 package](packaging/arch/marco-1.29.0-2.5-x86_64.pkg.tar.zst) · [PKGBUILD and patches](packaging/arch)
 
 Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=master)](https://travis-ci.org/mate-desktop/marco)
 ===
@@ -18,7 +18,8 @@ by Marco. Alt+Space still opens the menu on a borderless window.
 **Always on Visible Workspace** stays in the main window menu. Marco remembers
 that choice for the first matching window even if Remember Workspace is off.
 **Only on This Workspace** clears the sticky choice. **Forget Saved Settings**
-clears the whole profile.
+clears the whole profile. **Open Config Folder** opens the directory containing
+`window-rules.ini` in your default file manager.
 
 **Match By → App Window Identity** uses the instance and class from `WM_CLASS`,
 the optional `WM_WINDOW_ROLE`, and the window type (normal, dialog, or modal).

@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index 0ab9598..d8c9d44 100644
+index 0ab9598..69cb601 100644
 --- a/README.md
 +++ b/README.md
-@@ -3,6 +3,46 @@ Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=maste
+@@ -3,6 +3,47 @@ Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=maste
  
  MATE Marco is a fork of GNOME Metacity.
  
@@ -17,7 +17,8 @@ index 0ab9598..d8c9d44 100644
 +**Always on Visible Workspace** stays in the main window menu. Marco remembers
 +that choice for the first matching window even if Remember Workspace is off.
 +**Only on This Workspace** clears the sticky choice. **Forget Saved Settings**
-+clears the whole profile.
++clears the whole profile. **Open Config Folder** opens the directory containing
++`window-rules.ini` in your default file manager.
 +
 +**Match By → App Window Identity** uses the instance and class from `WM_CLASS`,
 +the optional `WM_WINDOW_ROLE`, and the window type (normal, dialog, or modal).
@@ -95,10 +96,10 @@ index e95dec0..6705774 100644
        /* Since we just barely placed the window, there's no reason to
         * consider any of the directions fixed.
 diff --git a/src/core/core.c b/src/core/core.c
-index 37459d8..34763b2 100644
+index 37459d8..444d041 100644
 --- a/src/core/core.c
 +++ b/src/core/core.c
-@@ -644,6 +644,19 @@ meta_core_get_menu_accelerator (MetaMenuOp           menu_op,
+@@ -644,6 +644,20 @@ meta_core_get_menu_accelerator (MetaMenuOp           menu_op,
      case META_MENU_OP_MOVE_DOWN:
        name = "move-to-workspace-down";
        break;
@@ -114,6 +115,7 @@ index 37459d8..34763b2 100644
 +    case META_MENU_OP_RULE_ALL:
 +    case META_MENU_OP_RULE_SAVE:
 +    case META_MENU_OP_RULE_CLAIM:
++    case META_MENU_OP_RULE_OPEN_CONFIG:
 +    case META_MENU_OP_RULE_FORGET:
      case META_MENU_OP_RECOVER:
        /* No keybinding for this one */
@@ -158,13 +160,16 @@ index 4383100..832bc29 100644
    /* strndup is a hack since GNU libc has broken %.10s */
 diff --git a/src/core/window-rules.c b/src/core/window-rules.c
 new file mode 100644
-index 0000000..a58e0e1
+index 0000000..f1f5a2c
 --- /dev/null
 +++ b/src/core/window-rules.c
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,507 @@
 +/* Persistent settings for the first managed window with a given X11 identity. */
 +
 +#include <config.h>
++#include <errno.h>
++#include <gio/gio.h>
++#include <glib/gi18n-lib.h>
 +
 +#include "window-rules.h"
 +#include "workspace.h"
@@ -245,6 +250,33 @@ index 0000000..a58e0e1
 +rules_path (void)
 +{
 +  return g_build_filename (g_get_user_config_dir (), "marco", "window-rules.ini", NULL);
++}
++
++static void
++config_folder_opened (GObject *source, GAsyncResult *result, gpointer data)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (!g_app_info_launch_default_for_uri_finish (result, &error))
++    meta_warning (_("Cannot open window settings folder: %s\n"), error->message);
++}
++
++void
++meta_window_rules_open_config (void)
++{
++  g_autofree char *path = rules_path ();
++  g_autofree char *dir = g_path_get_dirname (path);
++  g_autoptr(GFile) folder = g_file_new_for_path (dir);
++  g_autofree char *uri = g_file_get_uri (folder);
++
++  if (g_mkdir_with_parents (dir, 0700) < 0)
++    {
++      meta_warning (_("Cannot create window settings folder %s: %s\n"),
++                    dir, g_strerror (errno));
++      return;
++    }
++
++  g_app_info_launch_default_for_uri_async (uri, NULL, NULL, config_folder_opened, NULL);
 +}
 +
 +static char *
@@ -507,8 +539,7 @@ index 0000000..a58e0e1
 +void
 +meta_window_rules_save (MetaWindow *window)
 +{
-+  if (!window->rules_primary || !window->rules_save_on_close ||
-+      (!window->rules_flags && !window->rules_sticky))
++  if (!window->rules_primary || !window->rules_save_on_close)
 +    return;
 +
 +  g_autofree char *path = rules_path ();
@@ -516,6 +547,12 @@ index 0000000..a58e0e1
 +  if (!load_rules (rules, path) || profile_applies_to_all (window, rules) ||
 +      !g_key_file_has_group (rules, window->rules_key))
 +    return;
++
++  /* Another matching window may have edited the profile while it was
++   * shared. Save placement using the current options, not this window's
++   * snapshot from when it was mapped. */
++  window->rules_flags = profile_flags (window, rules);
++  window->rules_sticky = profile_sticky (window, rules);
 +
 +  if (window->rules_sticky || (window->rules_flags & META_MENU_OP_RULE_WORKSPACE))
 +    window->rules_sticky = window->on_all_workspaces;
@@ -636,10 +673,10 @@ index 0000000..a58e0e1
 +}
 diff --git a/src/core/window-rules.h b/src/core/window-rules.h
 new file mode 100644
-index 0000000..96d7e74
+index 0000000..ebdca8a
 --- /dev/null
 +++ b/src/core/window-rules.h
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,14 @@
 +#ifndef META_WINDOW_RULES_H
 +#define META_WINDOW_RULES_H
 +
@@ -649,12 +686,13 @@ index 0000000..96d7e74
 +void meta_window_rules_load (MetaWindow *window);
 +void meta_window_rules_apply_geometry (MetaWindow *window, MetaRectangle *rect);
 +void meta_window_rules_set_sticky (MetaWindow *window);
++void meta_window_rules_open_config (void);
 +void meta_window_rules_save (MetaWindow *window);
 +void meta_window_rules_toggle (MetaWindow *window, MetaMenuOp op);
 +
 +#endif
 diff --git a/src/core/window.c b/src/core/window.c
-index 0ec09f2..b422e3e 100644
+index 0ec09f2..2185f51 100644
 --- a/src/core/window.c
 +++ b/src/core/window.c
 @@ -28,6 +28,7 @@
@@ -784,10 +822,14 @@ index 0ec09f2..b422e3e 100644
            break;
  
          case META_MENU_OP_ABOVE:
-@@ -7030,6 +7072,33 @@ menu_callback (MetaWindowMenu *menu,
+@@ -7030,6 +7072,37 @@ menu_callback (MetaWindowMenu *menu,
                                       timestamp);
            break;
  
++        case META_MENU_OP_RULE_OPEN_CONFIG:
++          meta_window_rules_open_config ();
++          break;
++
 +        case META_MENU_OP_RULE_SIZE:
 +        case META_MENU_OP_RULE_POSITION:
 +        case META_MENU_OP_RULE_WORKSPACE:
@@ -818,7 +860,7 @@ index 0ec09f2..b422e3e 100644
          case META_MENU_OP_RECOVER:
            meta_window_shove_titlebar_onscreen (window);
            break;
-@@ -7072,6 +7141,7 @@ meta_window_show_menu (MetaWindow *window,
+@@ -7072,6 +7145,7 @@ meta_window_show_menu (MetaWindow *window,
  {
    MetaMenuOp ops;
    MetaMenuOp insensitive;
@@ -826,7 +868,7 @@ index 0ec09f2..b422e3e 100644
    MetaWindowMenu *menu;
    MetaWorkspaceLayout layout;
    int n_workspaces;
-@@ -7088,6 +7158,12 @@ meta_window_show_menu (MetaWindow *window,
+@@ -7088,6 +7162,12 @@ meta_window_show_menu (MetaWindow *window,
    insensitive = META_MENU_OP_NONE;
  
    ops |= (META_MENU_OP_DELETE | META_MENU_OP_MINIMIZE | META_MENU_OP_MOVE | META_MENU_OP_RESIZE);
@@ -839,7 +881,7 @@ index 0ec09f2..b422e3e 100644
  
    if (!meta_window_titlebar_is_onscreen (window) &&
        window->type != META_WINDOW_DOCK &&
-@@ -7179,6 +7255,7 @@ meta_window_show_menu (MetaWindow *window,
+@@ -7179,6 +7259,7 @@ meta_window_show_menu (MetaWindow *window,
                               window->xwindow,
                               ops,
                               insensitive,
@@ -847,7 +889,7 @@ index 0ec09f2..b422e3e 100644
                               meta_window_get_net_wm_desktop (window),
                               meta_screen_get_n_workspaces (window->screen),
                               menu_callback,
-@@ -9090,6 +9167,11 @@ meta_window_finalize (GObject *object)
+@@ -9090,6 +9171,11 @@ meta_window_finalize (GObject *object)
    g_clear_pointer (&window->gtk_application_id, g_free);
    g_clear_pointer (&window->bamf_desktop_file, g_free);
  
@@ -860,10 +902,10 @@ index 0ec09f2..b422e3e 100644
  }
  
 diff --git a/src/include/common.h b/src/include/common.h
-index 031274f..4e3b5eb 100644
+index 031274f..ec76a53 100644
 --- a/src/include/common.h
 +++ b/src/include/common.h
-@@ -74,7 +74,20 @@ typedef enum
+@@ -74,7 +74,21 @@ typedef enum
    META_MENU_OP_MOVE_RIGHT  = 1 << 14,
    META_MENU_OP_MOVE_UP     = 1 << 15,
    META_MENU_OP_MOVE_DOWN   = 1 << 16,
@@ -881,7 +923,8 @@ index 031274f..4e3b5eb 100644
 +  META_MENU_OP_RULE_FIRST = 1 << 27,
 +  META_MENU_OP_RULE_ALL = 1 << 28,
 +  META_MENU_OP_RULE_SAVE = 1 << 29,
-+  META_MENU_OP_RULE_CLAIM = 1 << 30
++  META_MENU_OP_RULE_CLAIM = 1 << 30,
++  META_MENU_OP_RULE_OPEN_CONFIG = 1u << 31
  } MetaMenuOp;
  
  typedef struct _MetaWindowMenu MetaWindowMenu;
@@ -898,7 +941,7 @@ index 8eb6dd5..a59b5ea 100644
                                             int                 n_workspaces,
                                             MetaWindowMenuFunc  func,
 diff --git a/src/ui/menu.c b/src/ui/menu.c
-index 733e92f..d3cbc40 100644
+index 733e92f..c1f2f11 100644
 --- a/src/ui/menu.c
 +++ b/src/ui/menu.c
 @@ -46,6 +46,7 @@ typedef enum {
@@ -940,7 +983,7 @@ index 733e92f..d3cbc40 100644
  	{
  		return NULL;
  	}
-@@ -292,10 +301,122 @@ static GtkWidget* menu_item_new(MenuItem* menuitem, int workspace_id)
+@@ -292,10 +301,125 @@ static GtkWidget* menu_item_new(MenuItem* menuitem, int workspace_id)
  	return mi;
  }
  
@@ -1035,6 +1078,9 @@ index 733e92f..d3cbc40 100644
 +      append_rule_item (submenu, row, menu, options[i].op);
 +    }
 +
++  append_rule_item (submenu, gtk_menu_item_new_with_mnemonic (_("Open _Config Folder")),
++                    menu, META_MENU_OP_RULE_OPEN_CONFIG);
++
 +  append_rule_group (submenu, menu, _("Match _By"),
 +                     _("App Window Identity"), META_MENU_OP_RULE_IDENTITY,
 +                     _("_Exact Window Title"), META_MENU_OP_RULE_TITLE,
@@ -1063,7 +1109,7 @@ index 733e92f..d3cbc40 100644
                          Window              client_xwindow,
                          unsigned long       active_workspace,
                          int                 n_workspaces,
-@@ -430,6 +551,8 @@ meta_window_menu_new   (MetaFrames         *frames,
+@@ -430,6 +554,8 @@ meta_window_menu_new   (MetaFrames         *frames,
                  else
                    meta_verbose ("not creating workspace menu\n");
              }
