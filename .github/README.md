@@ -6,18 +6,18 @@ Move fullscreen windows between monitors with Marco’s existing shortcuts. Exit
 
 ## Arch Linux x86_64
 
-- [Download marco-1.29.0-2.5-x86_64.pkg.tar.zst](https://github.com/woox2k/marco/raw/refs/heads/persistent-window-settings/packaging/arch/marco-1.29.0-2.5-x86_64.pkg.tar.zst)
+- [Download marco-1.29.1-1.1-x86_64.pkg.tar.zst](https://github.com/woox2k/marco/raw/refs/heads/persistent-window-settings/packaging/arch/marco-1.29.1-1.1-x86_64.pkg.tar.zst)
 - [PKGBUILD and patches](https://github.com/woox2k/marco/tree/persistent-window-settings/packaging/arch)
 
 Install the downloaded package with:
 
 ```sh
-sudo pacman -U ./marco-1.29.0-2.5-x86_64.pkg.tar.zst
+sudo pacman -U ./marco-1.29.1-1.1-x86_64.pkg.tar.zst
 ```
 
 To build it yourself, check out `persistent-window-settings` and run `makepkg -si` from `packaging/arch`.
 
-Package SHA-256: `b7331d8837aaf7df769568e0fdd671c397269911c11f111b914ab6330908d204`
+Package SHA-256: `e51be3d3149807c2d9898299c55cd5f65aa24eaf73b86de46a54440775396bc4`
 
 [Patch branch](https://github.com/woox2k/marco/tree/persistent-window-settings) · [Upstream project](https://github.com/mate-desktop/marco)
 
