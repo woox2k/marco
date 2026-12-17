@@ -1,6 +1,6 @@
 > **Vibecoded with ChatGPT.** This patch and its unofficial Arch package are provided as-is, without warranty. We take no responsibility if your computer catches fire, attracts Ram Saltman, or does anything else unexpected.
 
-[Download the Arch x86_64 package](packaging/arch/marco-1.29.0-2.5-x86_64.pkg.tar.zst) · [PKGBUILD and patches](packaging/arch)
+[Download the Arch x86_64 package](packaging/arch/marco-1.29.1-1.1-x86_64.pkg.tar.zst) · [PKGBUILD and patches](packaging/arch)
 
 Marco [![Build Status](https://travis-ci.org/mate-desktop/marco.svg?branch=master)](https://travis-ci.org/mate-desktop/marco)
 ===

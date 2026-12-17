@@ -3666,6 +3666,22 @@ meta_display_begin_grab_op (MetaDisplay *display,
       display->grab_tile_mode = META_TILE_NONE;
       display->grab_tile_monitor_number = -1;
     }
+
+  /* Find whether there's a tiled window that matches the one we're resizing. */
+  display->grab_tile_match = NULL;
+  if (window && meta_grab_op_is_resizing (op) && META_WINDOW_TILED (window))
+    {
+      int gravity = meta_resize_gravity_from_grab_op (op);
+
+      if ((window->tile_mode == META_TILE_LEFT && gravity == WestGravity) ||
+          (window->tile_mode == META_TILE_RIGHT && gravity == EastGravity) ||
+          (window->tile_mode == META_TILE_TOP_LEFT && (gravity == WestGravity || gravity == NorthWestGravity)) ||
+          (window->tile_mode == META_TILE_TOP_RIGHT && (gravity == EastGravity || gravity == NorthEastGravity)) ||
+          (window->tile_mode == META_TILE_BOTTOM_LEFT && (gravity == WestGravity || gravity == SouthWestGravity)) ||
+          (window->tile_mode == META_TILE_BOTTOM_RIGHT && (gravity == EastGravity || gravity == SouthEastGravity)))
+        display->grab_tile_match = meta_window_find_tile_match (window);
+    }
+
   display->grab_anchor_root_x = root_x;
   display->grab_anchor_root_y = root_y;
   display->grab_latest_motion_x = root_x;
@@ -3845,6 +3861,8 @@ meta_display_end_grab_op (MetaDisplay *display,
 
   if (display->grab_op == META_GRAB_OP_NONE)
     return;
+
+  display->grab_tile_match = NULL;
 
   if (display->grab_window != NULL)
     display->grab_window->shaken_loose = FALSE;
@@ -4705,101 +4723,110 @@ find_tab_backward (MetaDisplay   *display,
   return NULL;
 }
 
+static int
+mru_cmp (gconstpointer a,
+         gconstpointer b)
+{
+  guint32 time_a, time_b;
+
+  time_a = meta_window_get_user_time ((MetaWindow *)a);
+  time_b = meta_window_get_user_time ((MetaWindow *)b);
+
+  if (time_a > time_b)
+    return -1;
+  else if (time_a < time_b)
+    return 1;
+  else
+    return 0;
+}
+
 GList*
 meta_display_get_tab_list (MetaDisplay   *display,
                            MetaTabList    type,
                            MetaScreen    *screen,
                            MetaWorkspace *active_workspace)
 {
-  GList *tab_list, *workspace_list, *l, link;
-  MetaWorkspace *workspace;
+  GList *tab_list, *window_list, *l;
+  GList *start_list, *mru_list, *end_list;
+  MetaMinimizedWindowPlacement minimized_placement;
+  MetaUrgentWindowPlacement urgent_placement;
+  gboolean all_workspaces;
 
   g_return_val_if_fail (active_workspace != NULL, NULL);
 
-  if (type == META_TAB_LIST_NORMAL_ALL_WORKSPACES)
-    {
-      workspace_list = screen->workspaces;
-      type = META_TAB_LIST_NORMAL;
-    }
-  else
-    {
-      link.next = NULL;
-      link.prev = NULL;
-      link.data = active_workspace;
-      workspace_list = &link;
-    }
+  /* Get user preferences */
+  minimized_placement = meta_prefs_get_alt_tab_minimized_placement ();
+  urgent_placement = meta_prefs_get_alt_tab_urgent_placement ();
 
-  tab_list = NULL;
-  /* Windows sellout mode - MRU order. Collect unminimized windows
-   * then minimized so minimized windows aren't in the way so much.
+  /* Determine workspace scope */
+  all_workspaces = (type == META_TAB_LIST_NORMAL_ALL_WORKSPACES);
+  if (all_workspaces)
+    type = META_TAB_LIST_NORMAL;
+
+  /* Build a complete window list from all windows */
+  GSList *windows = meta_display_list_windows (display);
+  GSList *w;
+
+  window_list = NULL;
+  for (w = windows; w; w = w->next)
+    {
+      MetaWindow *window = w->data;
+      if (window->screen == screen)
+        window_list = g_list_prepend (window_list, window);
+    }
+  window_list = g_list_sort (window_list, mru_cmp);
+
+  g_slist_free (windows);
+
+  /* Initialize placement buckets */
+  start_list = NULL;
+  mru_list = NULL;
+  end_list = NULL;
+
+  /* Windows sellout mode - MRU order. Collect windows into placement
+   * buckets to sort based on user preferences.
    */
-  for (l = workspace_list; l != NULL; l = l->next)
+  for (l = window_list; l != NULL; l = l->next)
     {
-      GList *tmp;
+      MetaWindow *window = l->data;
+      gboolean include_window;
 
-      workspace = l->data;
+      if (window->screen != screen || !IN_TAB_CHAIN (window, type))
+        continue;
 
-      tmp = workspace->mru_list;
-      while (tmp != NULL)
+      /* Determine if window should be included based on workspace */
+      include_window = all_workspaces ||
+                       meta_window_located_on_workspace (window, active_workspace);
+
+      /* Handle minimized windows */
+      if (window->minimized && include_window)
         {
-          MetaWindow *window = tmp->data;
-
-          if (!window->minimized &&
-              window->screen == screen &&
-              IN_TAB_CHAIN (window, type))
-            tab_list = g_list_prepend (tab_list, window);
-
-          tmp = tmp->next;
+          if (minimized_placement == META_MINIMIZED_WINDOW_PLACEMENT_MRU)
+            mru_list = g_list_append (mru_list, window);
+          else if (minimized_placement == META_MINIMIZED_WINDOW_PLACEMENT_END)
+            end_list = g_list_append (end_list, window);
+          /* HIDDEN: skip */
+        }
+      /* Handle urgent windows */
+      else if (window->wm_state_demands_attention)
+        {
+          if (urgent_placement == META_URGENT_WINDOW_PLACEMENT_START)
+            start_list = g_list_append (start_list, window);
+          else
+            mru_list = g_list_append (mru_list, window);
+        }
+      /* Handle normal unminimized windows */
+      else if (include_window)
+        {
+          mru_list = g_list_append (mru_list, window);
         }
     }
 
-  for (l = workspace_list; l != NULL; l = l->next)
-    {
-      GList *tmp;
+  /* Concatenate buckets: start + MRU + end */
+  tab_list = g_list_concat (start_list, mru_list);
+  tab_list = g_list_concat (tab_list, end_list);
 
-      workspace = l->data;
-
-      tmp = workspace->mru_list;
-      while (tmp != NULL)
-        {
-          MetaWindow *window = tmp->data;
-
-          if (window->minimized &&
-              window->screen == screen &&
-              IN_TAB_CHAIN (window, type))
-            tab_list = g_list_prepend (tab_list, window);
-
-          tmp = tmp->next;
-        }
-    }
-
-  tab_list = g_list_reverse (tab_list);
-
-  {
-    GSList *windows, *tmp;
-    MetaWindow *l_window;
-
-    windows = meta_display_list_windows (display);
-    tmp = windows;
-
-    /* Go through all windows */
-    while (tmp != NULL)
-      {
-        l_window=tmp->data;
-
-        /* Check to see if it demands attention */
-        if (l_window->wm_state_demands_attention &&
-            l_window->workspace!=active_workspace &&
-            IN_TAB_CHAIN (l_window, type))
-          {
-            /* if it does, add it to the popup */
-            tab_list = g_list_prepend (tab_list, l_window);
-          }
-
-        tmp = tmp->next;
-      } /* End while tmp!=NULL */
-      g_slist_free (windows);
-  }
+  g_list_free (window_list);
 
   return tab_list;
 }

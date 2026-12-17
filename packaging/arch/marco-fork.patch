@@ -1,0 +1,1146 @@
+diff --git a/src/Makefile.am b/src/Makefile.am
+index 1e4a398..543ec50 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -86,6 +86,8 @@ libmarco_private_la_SOURCES=			\
+ 	core/window-props.h \
+ 	core/window.c \
+ 	core/window-private.h \
++	core/window-rules.c \
++	core/window-rules.h \
+ 	include/window.h \
+ 	core/workspace.c \
+ 	core/workspace.h \
+diff --git a/src/core/constraints.c b/src/core/constraints.c
+index e95dec0..6705774 100644
+--- a/src/core/constraints.c
++++ b/src/core/constraints.c
+@@ -27,6 +27,7 @@
+ 
+ #include <config.h>
+ #include "constraints.h"
++#include "window-rules.h"
+ #include "workspace.h"
+ #include "place.h"
+ #include "prefs.h"
+@@ -505,6 +506,9 @@ place_window_if_needed(MetaWindow     *window,
+ 
+       meta_window_place (window, info->borders, info->orig.x, info->orig.y,
+                          &placed_rect.x, &placed_rect.y);
++      placed_rect.width = info->current.width;
++      placed_rect.height = info->current.height;
++      meta_window_rules_apply_geometry (window, &placed_rect);
+       did_placement = TRUE;
+ 
+       /* placing the window may have changed the xinerama.  Find the
+@@ -521,8 +525,7 @@ place_window_if_needed(MetaWindow     *window,
+         meta_workspace_get_onxinerama_region (cur_workspace,
+                                               xinerama_info->number);
+ 
+-      info->current.x = placed_rect.x;
+-      info->current.y = placed_rect.y;
++      info->current = placed_rect;
+ 
+       /* Since we just barely placed the window, there's no reason to
+        * consider any of the directions fixed.
+diff --git a/src/core/core.c b/src/core/core.c
+index 37459d8..444d041 100644
+--- a/src/core/core.c
++++ b/src/core/core.c
+@@ -644,6 +644,20 @@ meta_core_get_menu_accelerator (MetaMenuOp           menu_op,
+     case META_MENU_OP_MOVE_DOWN:
+       name = "move-to-workspace-down";
+       break;
++    case META_MENU_OP_RULES:
++    case META_MENU_OP_RULE_SIZE:
++    case META_MENU_OP_RULE_POSITION:
++    case META_MENU_OP_RULE_WORKSPACE:
++    case META_MENU_OP_RULE_MAXIMIZED:
++    case META_MENU_OP_RULE_BORDERLESS:
++    case META_MENU_OP_RULE_IDENTITY:
++    case META_MENU_OP_RULE_TITLE:
++    case META_MENU_OP_RULE_FIRST:
++    case META_MENU_OP_RULE_ALL:
++    case META_MENU_OP_RULE_SAVE:
++    case META_MENU_OP_RULE_CLAIM:
++    case META_MENU_OP_RULE_OPEN_CONFIG:
++    case META_MENU_OP_RULE_FORGET:
+     case META_MENU_OP_RECOVER:
+       /* No keybinding for this one */
+       break;
+diff --git a/src/core/window-private.h b/src/core/window-private.h
+index 4aa5294..3bacff9 100644
+--- a/src/core/window-private.h
++++ b/src/core/window-private.h
+@@ -126,6 +126,20 @@ struct _MetaWindow
+   /* NOTE these five are not in UTF-8, we just treat them as random
+    * binary data
+    */
++  char *rules_title;
++  char *rules_base_key;
++  char *rules_key;
++  char *rules_monitor;
++  MetaMenuOp rules_flags;
++  MetaRectangle rules_rect;
++  int rules_workspace;
++  gboolean rules_primary;
++  gboolean rules_save_on_close;
++  gboolean rules_sticky;
++  gboolean rules_geometry_pending;
++  gboolean rules_monitor_missing;
++  gboolean rules_workspace_missing;
++
+   char *res_class;
+   char *res_name;
+   char *role;
+diff --git a/src/core/window-props.c b/src/core/window-props.c
+index 4383100..832bc29 100644
+--- a/src/core/window-props.c
++++ b/src/core/window-props.c
+@@ -599,6 +599,8 @@ set_window_title (MetaWindow *window,
+                     title,
+                     window->display->atom__NET_WM_VISIBLE_NAME,
+                     &window->title);
++  g_free (window->rules_title);
++  window->rules_title = g_strdup (title);
+   window->using_net_wm_visible_name = (modified != FALSE);
+ 
+   /* strndup is a hack since GNU libc has broken %.10s */
+diff --git a/src/core/window-rules.c b/src/core/window-rules.c
+new file mode 100644
+index 0000000..f1f5a2c
+--- /dev/null
++++ b/src/core/window-rules.c
+@@ -0,0 +1,507 @@
++/* Persistent settings for the first managed window with a given X11 identity. */
++
++#include <config.h>
++#include <errno.h>
++#include <gio/gio.h>
++#include <glib/gi18n-lib.h>
++
++#include "window-rules.h"
++#include "workspace.h"
++#include "util.h"
++
++#ifdef HAVE_RANDR
++#include <X11/extensions/Xrandr.h>
++#endif
++
++static const struct
++{
++  MetaMenuOp flag;
++  const char *key;
++} rule_options[] = {
++  { META_MENU_OP_RULE_SIZE, "remember-size" },
++  { META_MENU_OP_RULE_POSITION, "remember-position-and-monitor" },
++  { META_MENU_OP_RULE_WORKSPACE, "remember-workspace" },
++  { META_MENU_OP_RULE_MAXIMIZED, "open-maximized" },
++  { META_MENU_OP_RULE_BORDERLESS, "hide-decorations" }
++};
++
++static gboolean
++load_rules (GKeyFile *rules, const char *path)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (g_key_file_load_from_file (rules, path, G_KEY_FILE_KEEP_COMMENTS, &error) ||
++      g_error_matches (error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
++    return TRUE;
++
++  meta_warning ("Cannot read window settings from %s: %s\n", path, error->message);
++  return FALSE;
++}
++
++/* Match outputs by connector name when RandR exposes a CRTC with the
++ * Xinerama monitor's geometry. Mirrored outputs share one monitor. */
++static char *
++monitor_id (MetaWindow *window, const MetaXineramaScreenInfo *monitor)
++{
++#ifdef HAVE_RANDR
++  Display *display = window->display->xdisplay;
++  XRRScreenResources *resources;
++  int event_base, error_base;
++  char *name = NULL;
++
++  if (XRRQueryExtension (display, &event_base, &error_base))
++    {
++      resources = XRRGetScreenResourcesCurrent (display, window->screen->xroot);
++      if (resources)
++        {
++          for (int i = 0; i < resources->noutput && !name; i++)
++            {
++              XRROutputInfo *output =
++                XRRGetOutputInfo (display, resources, resources->outputs[i]);
++              if (output && output->crtc)
++                {
++                  XRRCrtcInfo *crtc = XRRGetCrtcInfo (display, resources, output->crtc);
++                  if (crtc && crtc->x == monitor->rect.x && crtc->y == monitor->rect.y &&
++                      crtc->width == (unsigned) monitor->rect.width &&
++                      crtc->height == (unsigned) monitor->rect.height)
++                    name = g_strndup (output->name, output->nameLen);
++                  if (crtc)
++                    XRRFreeCrtcInfo (crtc);
++                }
++              if (output)
++                XRRFreeOutputInfo (output);
++            }
++          XRRFreeScreenResources (resources);
++        }
++    }
++  if (name)
++    return name;
++#endif
++  return g_strdup_printf ("xinerama:%d", monitor->number);
++}
++
++static char *
++rules_path (void)
++{
++  return g_build_filename (g_get_user_config_dir (), "marco", "window-rules.ini", NULL);
++}
++
++static void
++config_folder_opened (GObject *source, GAsyncResult *result, gpointer data)
++{
++  g_autoptr(GError) error = NULL;
++
++  if (!g_app_info_launch_default_for_uri_finish (result, &error))
++    meta_warning (_("Cannot open window settings folder: %s\n"), error->message);
++}
++
++void
++meta_window_rules_open_config (void)
++{
++  g_autofree char *path = rules_path ();
++  g_autofree char *dir = g_path_get_dirname (path);
++  g_autoptr(GFile) folder = g_file_new_for_path (dir);
++  g_autofree char *uri = g_file_get_uri (folder);
++
++  if (g_mkdir_with_parents (dir, 0700) < 0)
++    {
++      meta_warning (_("Cannot create window settings folder %s: %s\n"),
++                    dir, g_strerror (errno));
++      return;
++    }
++
++  g_app_info_launch_default_for_uri_async (uri, NULL, NULL, config_folder_opened, NULL);
++}
++
++static char *
++title_key (MetaWindow *window)
++{
++  if (!window->rules_base_key || !window->rules_title || !*window->rules_title)
++    return NULL;
++
++  g_autofree char *title = g_uri_escape_string (window->rules_title, NULL, FALSE);
++  return g_strconcat (window->rules_base_key, "|title=", title, NULL);
++}
++
++static gboolean
++profile_has_window (MetaWindow *window, gboolean primary_only)
++{
++  g_autoptr(GSList) windows = meta_display_list_windows (window->display);
++  for (GSList *l = windows; l; l = l->next)
++    {
++      MetaWindow *other = l->data;
++      if (other != window && other->screen == window->screen &&
++          (!primary_only || other->rules_primary) &&
++          g_strcmp0 (window->rules_key, other->rules_key) == 0)
++        return TRUE;
++    }
++  return FALSE;
++}
++
++static MetaMenuOp
++profile_flags (MetaWindow *window, GKeyFile *rules)
++{
++  MetaMenuOp flags = META_MENU_OP_NONE;
++  for (guint i = 0; i < G_N_ELEMENTS (rule_options); i++)
++    if (g_key_file_get_boolean (rules, window->rules_key, rule_options[i].key, NULL))
++      flags |= rule_options[i].flag;
++  return flags;
++}
++
++static gboolean
++profile_applies_to_all (MetaWindow *window, GKeyFile *rules)
++{
++  return g_key_file_get_boolean (rules, window->rules_key, "apply-to-all", NULL);
++}
++
++static gboolean
++profile_sticky (MetaWindow *window, GKeyFile *rules)
++{
++  return g_key_file_get_boolean (rules, window->rules_key, "always-on-visible-workspace", NULL);
++}
++
++void
++meta_window_rules_load (MetaWindow *window)
++{
++  g_autofree char *instance = NULL;
++  g_autofree char *app_class = NULL;
++  g_autofree char *role = NULL;
++  g_autofree char *path = NULL;
++  g_autoptr(GKeyFile) rules = NULL;
++  g_autofree char *exact_key = NULL;
++  const char *type;
++
++  switch (window->type)
++    {
++    case META_WINDOW_NORMAL: type = "normal"; break;
++    case META_WINDOW_DIALOG: type = "dialog"; break;
++    case META_WINDOW_MODAL_DIALOG: type = "modal"; break;
++    default: return;
++    }
++
++  if (!window->res_name || !*window->res_name ||
++      !window->res_class || !*window->res_class)
++    return;
++
++  instance = g_uri_escape_string (window->res_name, NULL, FALSE);
++  app_class = g_uri_escape_string (window->res_class, NULL, FALSE);
++  role = g_uri_escape_string (window->role ? window->role : "", NULL, FALSE);
++  window->rules_base_key = g_strdup_printf ("%s|%s|%s|%s", instance, app_class, role, type);
++  window->rules_key = g_strdup (window->rules_base_key);
++  window->rules_workspace = -1;
++  path = rules_path ();
++  rules = g_key_file_new ();
++  if (!load_rules (rules, path))
++    return;
++
++  exact_key = title_key (window);
++  if (exact_key && g_key_file_has_group (rules, exact_key))
++    {
++      g_free (window->rules_key);
++      window->rules_key = g_steal_pointer (&exact_key);
++    }
++
++  gboolean all = profile_applies_to_all (window, rules);
++  window->rules_primary = !profile_has_window (window, FALSE);
++  if (!window->rules_primary && !all)
++    return;
++
++  window->rules_save_on_close = !all;
++  window->rules_sticky = profile_sticky (window, rules);
++  window->rules_flags = profile_flags (window, rules);
++
++  if (window->rules_flags & META_MENU_OP_RULE_SIZE)
++    {
++      window->rules_rect.width = g_key_file_get_integer (rules, window->rules_key, "width", NULL);
++      window->rules_rect.height = g_key_file_get_integer (rules, window->rules_key, "height", NULL);
++    }
++
++  if (window->rules_flags & META_MENU_OP_RULE_POSITION)
++    {
++      window->rules_monitor = g_key_file_get_string (rules, window->rules_key, "monitor", NULL);
++      window->rules_rect.x = g_key_file_get_integer (rules, window->rules_key, "x", NULL);
++      window->rules_rect.y = g_key_file_get_integer (rules, window->rules_key, "y", NULL);
++    }
++
++  if (window->rules_flags & META_MENU_OP_RULE_WORKSPACE)
++    {
++      g_autoptr(GError) error = NULL;
++      int index = g_key_file_get_integer (rules, window->rules_key, "workspace", &error);
++      if (!error && index >= 0)
++        window->rules_workspace = index;
++    }
++
++  window->rules_geometry_pending =
++    (window->rules_flags & (META_MENU_OP_RULE_SIZE | META_MENU_OP_RULE_POSITION)) != 0;
++}
++
++void
++meta_window_rules_apply_geometry (MetaWindow *window, MetaRectangle *rect)
++{
++  if (!window->rules_geometry_pending)
++    return;
++
++  window->rules_geometry_pending = FALSE;
++  if (window->rules_rect.width > 0 && window->rules_rect.height > 0)
++    {
++      rect->width = MIN (window->rules_rect.width, window->screen->rect.width);
++      rect->height = MIN (window->rules_rect.height, window->screen->rect.height);
++    }
++
++  if (!window->rules_monitor)
++    return;
++
++  for (int i = 0; i < window->screen->n_xinerama_infos; i++)
++    {
++      const MetaXineramaScreenInfo *monitor = &window->screen->xinerama_infos[i];
++      g_autofree char *id = monitor_id (window, monitor);
++      if (g_strcmp0 (id, window->rules_monitor) == 0)
++        {
++          MetaRectangle area;
++          meta_window_get_work_area_for_xinerama (window, monitor->number, &area);
++          rect->x = area.x + CLAMP (window->rules_rect.x, 0, MAX (0, area.width - rect->width));
++          rect->y = area.y + CLAMP (window->rules_rect.y, 0, MAX (0, area.height - rect->height));
++          return;
++        }
++    }
++  window->rules_monitor_missing = TRUE;
++}
++
++static void
++write_rules (GKeyFile *rules, const char *path)
++{
++  g_autoptr(GError) error = NULL;
++  g_autofree char *dir = g_path_get_dirname (path);
++  if (g_mkdir_with_parents (dir, 0700) < 0)
++    meta_warning ("Cannot create window settings directory %s\n", dir);
++  else if (!g_key_file_save_to_file (rules, path, &error))
++    meta_warning ("Cannot save window settings to %s: %s\n", path, error->message);
++}
++
++static void
++save_rules (MetaWindow *window, GKeyFile *rules, const char *path)
++{
++  const char *key = window->rules_key;
++  MetaRectangle current, normal;
++
++  if (!window->rules_flags && !window->rules_sticky &&
++      !profile_applies_to_all (window, rules) &&
++      g_str_equal (key, window->rules_base_key))
++    {
++      if (g_key_file_remove_group (rules, key, NULL))
++        write_rules (rules, path);
++      return;
++    }
++
++  g_key_file_set_boolean (rules, key, "always-on-visible-workspace", window->rules_sticky);
++  for (guint i = 0; i < G_N_ELEMENTS (rule_options); i++)
++    g_key_file_set_boolean (rules, key, rule_options[i].key,
++                            (window->rules_flags & rule_options[i].flag) != 0);
++
++  meta_window_get_client_root_coords (window, &current);
++  normal = current;
++  if (window->fullscreen || window->maximized_horizontally ||
++      window->maximized_vertically || META_WINDOW_TILED (window))
++    normal = window->saved_rect;
++
++  if ((window->rules_flags & META_MENU_OP_RULE_SIZE) && !window->rules_geometry_pending)
++    {
++      g_key_file_set_integer (rules, key, "width", normal.width);
++      g_key_file_set_integer (rules, key, "height", normal.height);
++    }
++
++  if ((window->rules_flags & META_MENU_OP_RULE_POSITION) &&
++      !window->rules_geometry_pending && !window->rules_monitor_missing)
++    {
++      MetaRectangle area, normal_area;
++      const MetaXineramaScreenInfo *monitor =
++        meta_screen_get_xinerama_for_rect (window->screen, &current);
++      const MetaXineramaScreenInfo *normal_monitor =
++        meta_screen_get_xinerama_for_rect (window->screen, &normal);
++      g_autofree char *id = monitor_id (window, monitor);
++
++      meta_window_get_work_area_for_xinerama (window, monitor->number, &area);
++      meta_window_get_work_area_for_xinerama (window, normal_monitor->number, &normal_area);
++      g_key_file_set_string (rules, key, "monitor", id);
++      g_key_file_set_integer (rules, key, "x",
++                              CLAMP (normal.x - normal_area.x, 0, MAX (0, area.width - normal.width)));
++      g_key_file_set_integer (rules, key, "y",
++                              CLAMP (normal.y - normal_area.y, 0, MAX (0, area.height - normal.height)));
++    }
++
++  if ((window->rules_flags & META_MENU_OP_RULE_WORKSPACE) && window->workspace &&
++      !window->on_all_workspaces && !window->rules_workspace_missing)
++    g_key_file_set_integer (rules, key, "workspace", meta_workspace_index (window->workspace));
++
++  write_rules (rules, path);
++}
++
++MetaMenuOp
++meta_window_rules_menu (MetaWindow *window, MetaMenuOp *insensitive)
++{
++  g_autofree char *path = rules_path ();
++  g_autoptr(GKeyFile) rules = g_key_file_new ();
++  MetaMenuOp checked;
++
++  if (!window->rules_key || !load_rules (rules, path))
++    {
++      *insensitive |= META_MENU_OP_RULES | META_MENU_OP_RULE_IDENTITY |
++                      META_MENU_OP_RULE_TITLE | META_MENU_OP_RULE_FIRST |
++                      META_MENU_OP_RULE_ALL | META_MENU_OP_RULE_CLAIM;
++      return META_MENU_OP_NONE;
++    }
++
++  gboolean all = profile_applies_to_all (window, rules);
++  if (!window->rules_primary && !all)
++    *insensitive |= META_MENU_OP_RULES;
++  if (window->rules_primary || all || profile_has_window (window, TRUE))
++    *insensitive |= META_MENU_OP_RULE_CLAIM;
++  if (!window->rules_title || !*window->rules_title)
++    *insensitive |= META_MENU_OP_RULE_TITLE;
++
++  checked = profile_flags (window, rules);
++  if (profile_sticky (window, rules))
++    checked |= META_MENU_OP_STICK;
++  checked |= all ? META_MENU_OP_RULE_ALL : META_MENU_OP_RULE_FIRST;
++  checked |= g_str_equal (window->rules_key, window->rules_base_key)
++    ? META_MENU_OP_RULE_IDENTITY : META_MENU_OP_RULE_TITLE;
++  if (!g_key_file_has_group (rules, window->rules_key))
++    *insensitive |= META_MENU_OP_RULE_FORGET;
++  return checked;
++}
++
++void
++meta_window_rules_save (MetaWindow *window)
++{
++  if (!window->rules_primary || !window->rules_save_on_close)
++    return;
++
++  g_autofree char *path = rules_path ();
++  g_autoptr(GKeyFile) rules = g_key_file_new ();
++  if (!load_rules (rules, path) || profile_applies_to_all (window, rules) ||
++      !g_key_file_has_group (rules, window->rules_key))
++    return;
++
++  /* Another matching window may have edited the profile while it was
++   * shared. Save placement using the current options, not this window's
++   * snapshot from when it was mapped. */
++  window->rules_flags = profile_flags (window, rules);
++  window->rules_sticky = profile_sticky (window, rules);
++
++  if (window->rules_sticky || (window->rules_flags & META_MENU_OP_RULE_WORKSPACE))
++    window->rules_sticky = window->on_all_workspaces;
++
++  save_rules (window, rules, path);
++}
++
++void
++meta_window_rules_set_sticky (MetaWindow *window)
++{
++  if (!window->rules_key || window->always_sticky)
++    return;
++
++  g_autofree char *path = rules_path ();
++  g_autoptr(GKeyFile) rules = g_key_file_new ();
++  if (!load_rules (rules, path) ||
++      (!window->rules_primary && !profile_applies_to_all (window, rules)) ||
++      profile_sticky (window, rules) == window->on_all_workspaces)
++    return;
++
++  window->rules_flags = profile_flags (window, rules);
++  window->rules_sticky = window->on_all_workspaces;
++  window->rules_save_on_close = TRUE;
++  save_rules (window, rules, path);
++}
++
++static void
++select_profile (MetaWindow *window, GKeyFile *rules, const char *path,
++                MetaMenuOp op)
++{
++  g_autofree char *key = op == META_MENU_OP_RULE_TITLE
++    ? title_key (window) : g_strdup (window->rules_base_key);
++
++  if (!key || g_str_equal (key, window->rules_key))
++    return;
++
++  g_free (window->rules_key);
++  window->rules_key = g_steal_pointer (&key);
++  window->rules_save_on_close = FALSE;
++  window->rules_geometry_pending = FALSE;
++  window->rules_primary = !profile_has_window (window, TRUE);
++  if (op == META_MENU_OP_RULE_TITLE && !g_key_file_has_group (rules, window->rules_key))
++    {
++      g_key_file_set_boolean (rules, window->rules_key, "apply-to-all", FALSE);
++      write_rules (rules, path);
++    }
++}
++
++void
++meta_window_rules_toggle (MetaWindow *window, MetaMenuOp op)
++{
++  if (!window->rules_key)
++    return;
++
++  g_autofree char *path = rules_path ();
++  g_autoptr(GKeyFile) rules = g_key_file_new ();
++  if (!load_rules (rules, path))
++    return;
++
++  if (op == META_MENU_OP_RULE_IDENTITY || op == META_MENU_OP_RULE_TITLE)
++    {
++      select_profile (window, rules, path, op);
++      return;
++    }
++
++  if (op == META_MENU_OP_RULE_CLAIM)
++    {
++      if (!profile_has_window (window, TRUE))
++        window->rules_primary = TRUE;
++      return;
++    }
++
++  gboolean all = profile_applies_to_all (window, rules);
++  if (op == META_MENU_OP_RULE_FIRST || op == META_MENU_OP_RULE_ALL)
++    {
++      if (all != (op == META_MENU_OP_RULE_ALL))
++        {
++          if (op == META_MENU_OP_RULE_FIRST && !window->rules_primary &&
++              !profile_has_window (window, TRUE))
++            window->rules_primary = TRUE;
++
++          g_key_file_set_boolean (rules, window->rules_key, "apply-to-all",
++                                  op == META_MENU_OP_RULE_ALL);
++          write_rules (rules, path);
++        }
++      return;
++    }
++
++  if (!window->rules_primary && !all)
++    return;
++
++  if (op == META_MENU_OP_RULE_FORGET)
++    {
++      window->rules_flags = 0;
++      window->rules_sticky = FALSE;
++      window->rules_geometry_pending = FALSE;
++      if (g_key_file_remove_group (rules, window->rules_key, NULL))
++        write_rules (rules, path);
++      return;
++    }
++
++  window->rules_flags = profile_flags (window, rules);
++  window->rules_sticky = profile_sticky (window, rules);
++  if (op != META_MENU_OP_RULE_SAVE)
++    window->rules_flags ^= op;
++  window->rules_save_on_close = TRUE;
++  if (op == META_MENU_OP_RULE_SAVE)
++    window->rules_geometry_pending = FALSE;
++  if (op == META_MENU_OP_RULE_POSITION || op == META_MENU_OP_RULE_SAVE)
++    window->rules_monitor_missing = FALSE;
++  if (op == META_MENU_OP_RULE_WORKSPACE || op == META_MENU_OP_RULE_SAVE)
++    {
++      window->rules_workspace_missing = FALSE;
++      if (window->rules_flags & META_MENU_OP_RULE_WORKSPACE)
++        window->rules_sticky = window->on_all_workspaces;
++    }
++  save_rules (window, rules, path);
++}
+diff --git a/src/core/window-rules.h b/src/core/window-rules.h
+new file mode 100644
+index 0000000..ebdca8a
+--- /dev/null
++++ b/src/core/window-rules.h
+@@ -0,0 +1,14 @@
++#ifndef META_WINDOW_RULES_H
++#define META_WINDOW_RULES_H
++
++#include "window-private.h"
++
++MetaMenuOp meta_window_rules_menu (MetaWindow *window, MetaMenuOp *insensitive);
++void meta_window_rules_load (MetaWindow *window);
++void meta_window_rules_apply_geometry (MetaWindow *window, MetaRectangle *rect);
++void meta_window_rules_set_sticky (MetaWindow *window);
++void meta_window_rules_open_config (void);
++void meta_window_rules_save (MetaWindow *window);
++void meta_window_rules_toggle (MetaWindow *window, MetaMenuOp op);
++
++#endif
+diff --git a/src/core/window.c b/src/core/window.c
+index 61f15b7..e80bb31 100644
+--- a/src/core/window.c
++++ b/src/core/window.c
+@@ -28,6 +28,7 @@
+ #include <glib/gi18n-lib.h>
+ 
+ #include "window-private.h"
++#include "window-rules.h"
+ #include "edge-resistance.h"
+ #include "util.h"
+ #include "frame-private.h"
+@@ -631,6 +632,9 @@ meta_window_new_with_attrs (MetaDisplay       *display,
+   update_sm_hints (window); /* must come after transient_for */
+   meta_window_update_role (window);
+   meta_window_update_net_wm_type (window);
++  meta_window_rules_load (window);
++  if (window->rules_flags & META_MENU_OP_RULE_BORDERLESS)
++    recalc_window_features (window);
+   meta_window_update_icon_now (window);
+ 
+   if (window->initially_iconic)
+@@ -658,6 +662,29 @@ meta_window_new_with_attrs (MetaDisplay       *display,
+    */
+   meta_screen_apply_startup_properties (window->screen, window);
+ 
++  if (window->rules_sticky)
++    {
++      window->initial_workspace = (int) 0xFFFFFFFF;
++      window->initial_workspace_set = TRUE;
++    }
++  else if (window->rules_workspace >= 0 &&
++      (window->rules_flags & META_MENU_OP_RULE_WORKSPACE))
++    {
++      if (meta_screen_get_workspace_by_index (window->screen, window->rules_workspace))
++        {
++          window->initial_workspace = window->rules_workspace;
++          window->initial_workspace_set = TRUE;
++        }
++      else
++        window->rules_workspace_missing = TRUE;
++    }
++
++  if ((window->rules_flags & META_MENU_OP_RULE_MAXIMIZED) && window->has_maximize_func)
++    {
++      window->maximize_horizontally_after_placement = TRUE;
++      window->maximize_vertically_after_placement = TRUE;
++    }
++
+   /* Try to get a "launch timestamp" for the window.  If the window is
+    * a transient, we'd like to be able to get a last-usage timestamp
+    * from the parent window.  If the window has no parent, there isn't
+@@ -916,7 +943,11 @@ meta_window_apply_session_info (MetaWindow *window,
+ 	}
+     }
+ 
+-  if (info->on_all_workspaces_set)
++  gboolean use_saved_workspace = window->rules_workspace >= 0 &&
++    (window->rules_flags & META_MENU_OP_RULE_WORKSPACE) &&
++    !window->rules_workspace_missing;
++
++  if (info->on_all_workspaces_set && !use_saved_workspace && !window->rules_sticky)
+     {
+       window->on_all_workspaces = info->on_all_workspaces;
+       meta_topic (META_DEBUG_SM,
+@@ -924,7 +955,7 @@ meta_window_apply_session_info (MetaWindow *window,
+                   window->on_all_workspaces, window->desc);
+     }
+ 
+-  if (info->workspace_indices)
++  if (info->workspace_indices && !use_saved_workspace && !window->rules_sticky)
+     {
+       GSList *tmp;
+       GSList *spaces;
+@@ -974,6 +1005,7 @@ meta_window_apply_session_info (MetaWindow *window,
+   if (info->geometry_set)
+     {
+       int x, y, w, h;
++      MetaRectangle rect;
+       MetaMoveResizeFlags flags;
+ 
+       window->placed = TRUE; /* don't do placement algorithms later */
+@@ -994,10 +1026,15 @@ meta_window_apply_session_info (MetaWindow *window,
+                   x, y, w, h, window->desc);
+ 
+       flags = META_DO_GRAVITY_ADJUST | META_IS_MOVE_ACTION | META_IS_RESIZE_ACTION;
++      rect = (MetaRectangle) { x, y, w, h };
++      meta_window_rules_apply_geometry (window, &rect);
++      if (window->rules_flags & META_MENU_OP_RULE_POSITION && window->rules_monitor &&
++          !window->rules_monitor_missing)
++        flags &= ~META_DO_GRAVITY_ADJUST;
+       meta_window_move_resize_internal (window,
+                                         flags,
+                                         window->size_hints.win_gravity,
+-                                        x, y, w, h);
++                                        rect.x, rect.y, rect.width, rect.height);
+     }
+ }
+ 
+@@ -1009,6 +1046,8 @@ meta_window_free (MetaWindow  *window,
+ 
+   meta_verbose ("Unmanaging 0x%lx\n", window->xwindow);
+ 
++  meta_window_rules_save (window);
++
+   if (window->display->compositor)
+     meta_compositor_free_window (window->display->compositor, window);
+ 
+@@ -2896,6 +2935,44 @@ meta_window_move_to_monitor(MetaWindow *window,
+ {
+   MetaRectangle target_rect;
+ 
++  if (window->fullscreen)
++    {
++      const MetaXineramaScreenInfo *restore_monitor;
++      int i;
++
++      /* Move the window's restored geometry along with the fullscreen window.
++       * For a spanning window, the restore monitor may differ from from_monitor.
++       */
++      restore_monitor = meta_screen_get_xinerama_for_rect (window->screen,
++                                                          &window->saved_rect);
++      meta_window_transform_to_monitor (&window->saved_rect,
++                                        &restore_monitor->rect,
++                                        &to_monitor->rect);
++      meta_window_transform_to_monitor (&window->user_rect,
++                                        &restore_monitor->rect,
++                                        &to_monitor->rect);
++
++      if (META_WINDOW_TILED (window))
++        window->tile_monitor_number = to_monitor->number;
++
++      /* An explicit EWMH monitor selection overrides the proposed geometry.
++       * A user-directed move replaces that selection with the destination.
++       */
++      if (window->fullscreen_monitors[0] != -1)
++        {
++          for (i = 0; i < G_N_ELEMENTS (window->fullscreen_monitors); i++)
++            window->fullscreen_monitors[i] = to_monitor->number;
++
++          set_net_wm_state (window);
++        }
++
++      target_rect = to_monitor->rect;
++      meta_window_move_resize (window, FALSE,
++                               target_rect.x, target_rect.y,
++                               target_rect.width, target_rect.height);
++      return;
++    }
++
+   if(META_WINDOW_TILED (window))
+     {
+       window->tile_monitor_number = to_monitor->number;
+@@ -6741,7 +6818,8 @@ recalc_window_features (MetaWindow *window)
+   old_always_sticky = window->always_sticky;
+ 
+   /* Use MWM hints initially */
+-  window->decorated = window->mwm_decorated;
++  window->decorated = window->mwm_decorated &&
++                      !(window->rules_flags & META_MENU_OP_RULE_BORDERLESS);
+   window->border_only = window->mwm_border_only;
+   window->has_close_func = window->mwm_has_close_func;
+   window->has_minimize_func = window->mwm_has_minimize_func;
+@@ -7019,10 +7097,12 @@ menu_callback (MetaWindowMenu *menu,
+ 
+         case META_MENU_OP_STICK:
+           meta_window_stick (window);
++          meta_window_rules_set_sticky (window);
+           break;
+ 
+         case META_MENU_OP_UNSTICK:
+           meta_window_unstick (window);
++          meta_window_rules_set_sticky (window);
+           break;
+ 
+         case META_MENU_OP_ABOVE:
+@@ -7047,6 +7127,37 @@ menu_callback (MetaWindowMenu *menu,
+                                      timestamp);
+           break;
+ 
++        case META_MENU_OP_RULE_OPEN_CONFIG:
++          meta_window_rules_open_config ();
++          break;
++
++        case META_MENU_OP_RULE_SIZE:
++        case META_MENU_OP_RULE_POSITION:
++        case META_MENU_OP_RULE_WORKSPACE:
++        case META_MENU_OP_RULE_MAXIMIZED:
++        case META_MENU_OP_RULE_BORDERLESS:
++        case META_MENU_OP_RULE_IDENTITY:
++        case META_MENU_OP_RULE_TITLE:
++        case META_MENU_OP_RULE_FIRST:
++        case META_MENU_OP_RULE_ALL:
++        case META_MENU_OP_RULE_SAVE:
++        case META_MENU_OP_RULE_CLAIM:
++        case META_MENU_OP_RULE_FORGET:
++          {
++            gboolean was_decorated = window->decorated;
++            meta_window_rules_toggle (window, op);
++            recalc_window_features (window);
++            if (window->decorated != was_decorated)
++              {
++                if (window->decorated)
++                  meta_window_ensure_frame (window);
++                else
++                  meta_window_destroy_frame (window);
++                meta_window_queue (window, META_QUEUE_MOVE_RESIZE);
++              }
++          }
++          break;
++
+         case META_MENU_OP_RECOVER:
+           meta_window_shove_titlebar_onscreen (window);
+           break;
+@@ -7089,6 +7200,7 @@ meta_window_show_menu (MetaWindow *window,
+ {
+   MetaMenuOp ops;
+   MetaMenuOp insensitive;
++  MetaMenuOp checked_rules = META_MENU_OP_NONE;
+   MetaWindowMenu *menu;
+   MetaWorkspaceLayout layout;
+   int n_workspaces;
+@@ -7105,6 +7217,12 @@ meta_window_show_menu (MetaWindow *window,
+   insensitive = META_MENU_OP_NONE;
+ 
+   ops |= (META_MENU_OP_DELETE | META_MENU_OP_MINIMIZE | META_MENU_OP_MOVE | META_MENU_OP_RESIZE);
++  if (window->type == META_WINDOW_NORMAL || window->type == META_WINDOW_DIALOG ||
++      window->type == META_WINDOW_MODAL_DIALOG)
++    {
++      ops |= META_MENU_OP_RULES;
++      checked_rules = meta_window_rules_menu (window, &insensitive);
++    }
+ 
+   if (!meta_window_titlebar_is_onscreen (window) &&
+       window->type != META_WINDOW_DOCK &&
+@@ -7196,6 +7314,7 @@ meta_window_show_menu (MetaWindow *window,
+                              window->xwindow,
+                              ops,
+                              insensitive,
++                             checked_rules,
+                              meta_window_get_net_wm_desktop (window),
+                              meta_screen_get_n_workspaces (window->screen),
+                              menu_callback,
+@@ -9282,6 +9401,11 @@ meta_window_finalize (GObject *object)
+   g_clear_pointer (&window->gtk_application_id, g_free);
+   g_clear_pointer (&window->bamf_desktop_file, g_free);
+ 
++  g_free (window->rules_title);
++  g_free (window->rules_base_key);
++  g_free (window->rules_key);
++  g_free (window->rules_monitor);
++
+   G_OBJECT_CLASS (meta_window_parent_class)->finalize (object);
+ }
+ 
+diff --git a/src/include/common.h b/src/include/common.h
+index 06f63bf..9937280 100644
+--- a/src/include/common.h
++++ b/src/include/common.h
+@@ -74,7 +74,21 @@ typedef enum
+   META_MENU_OP_MOVE_RIGHT  = 1 << 14,
+   META_MENU_OP_MOVE_UP     = 1 << 15,
+   META_MENU_OP_MOVE_DOWN   = 1 << 16,
+-  META_MENU_OP_RECOVER     = 1 << 17
++  META_MENU_OP_RECOVER     = 1 << 17,
++  META_MENU_OP_RULES       = 1 << 18,
++  META_MENU_OP_RULE_SIZE   = 1 << 19,
++  META_MENU_OP_RULE_POSITION = 1 << 20,
++  META_MENU_OP_RULE_WORKSPACE = 1 << 21,
++  META_MENU_OP_RULE_MAXIMIZED = 1 << 22,
++  META_MENU_OP_RULE_BORDERLESS = 1 << 23,
++  META_MENU_OP_RULE_FORGET = 1 << 24,
++  META_MENU_OP_RULE_IDENTITY = 1 << 25,
++  META_MENU_OP_RULE_TITLE = 1 << 26,
++  META_MENU_OP_RULE_FIRST = 1 << 27,
++  META_MENU_OP_RULE_ALL = 1 << 28,
++  META_MENU_OP_RULE_SAVE = 1 << 29,
++  META_MENU_OP_RULE_CLAIM = 1 << 30,
++  META_MENU_OP_RULE_OPEN_CONFIG = 1u << 31
+ } MetaMenuOp;
+ 
+ typedef struct _MetaWindowMenu MetaWindowMenu;
+diff --git a/src/include/ui.h b/src/include/ui.h
+index 8eb6dd5..a59b5ea 100644
+--- a/src/include/ui.h
++++ b/src/include/ui.h
+@@ -128,6 +128,7 @@ MetaWindowMenu* meta_ui_window_menu_new   (MetaUI             *ui,
+                                            Window              client_xwindow,
+                                            MetaMenuOp          ops,
+                                            MetaMenuOp          insensitive,
++                                           MetaMenuOp          checked_rules,
+                                            unsigned long       active_workspace,
+                                            int                 n_workspaces,
+                                            MetaWindowMenuFunc  func,
+diff --git a/src/ui/menu.c b/src/ui/menu.c
+index 733e92f..c1f2f11 100644
+--- a/src/ui/menu.c
++++ b/src/ui/menu.c
+@@ -46,6 +46,7 @@ typedef enum {
+ 	MENU_ITEM_CHECKBOX,
+ 	MENU_ITEM_RADIOBUTTON,
+ 	MENU_ITEM_WORKSPACE_LIST,
++	MENU_ITEM_RULES_LIST,
+ } MetaMenuItemType;
+ 
+ struct _MenuItem {
+@@ -98,6 +99,7 @@ static MenuItem menuitems[] = {
+ 	/* Translators: Translate this string the same way as you do in libwnck! */
+ 	{META_MENU_OP_MOVE_DOWN, MENU_ITEM_NORMAL, NULL, FALSE, N_("Move to Workspace _Down")},
+ 	{0, MENU_ITEM_WORKSPACE_LIST, NULL, FALSE, NULL},
++	{META_MENU_OP_RULES, MENU_ITEM_RULES_LIST, NULL, FALSE, NULL},
+ 	{0, MENU_ITEM_SEPARATOR, NULL, FALSE, NULL}, /* separator */
+ 	/* Translators: Translate this string the same way as you do in libwnck! */
+ 	{META_MENU_OP_DELETE, MENU_ITEM_IMAGE, MARCO_STOCK_DELETE, FALSE, N_("_Close")}
+@@ -130,6 +132,12 @@ static void activate_cb(GtkWidget* menuitem, gpointer data)
+ 
+   md = data;
+ 
++  /* Changing a radio selection also activates the previously selected row
++   * to clear it. Only dispatch the row that ended up selected. */
++  if (GTK_IS_RADIO_MENU_ITEM (menuitem) &&
++      !gtk_check_menu_item_get_active (GTK_CHECK_MENU_ITEM (menuitem)))
++    return;
++
+   meta_frames_notify_menu_hide (md->menu->frames);
+ 
+ 	(*md->menu->func)(
+@@ -269,7 +277,8 @@ static GtkWidget* menu_item_new(MenuItem* menuitem, int workspace_id)
+ 		gtk_check_menu_item_set_draw_as_radio (GTK_CHECK_MENU_ITEM (mi), TRUE);
+ 		gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (mi), menuitem->checked);
+ 	}
+-	else if (menuitem->type == MENU_ITEM_WORKSPACE_LIST)
++	else if (menuitem->type == MENU_ITEM_WORKSPACE_LIST ||
++	         menuitem->type == MENU_ITEM_RULES_LIST)
+ 	{
+ 		return NULL;
+ 	}
+@@ -292,10 +301,125 @@ static GtkWidget* menu_item_new(MenuItem* menuitem, int workspace_id)
+ 	return mi;
+ }
+ 
++static void
++append_rule_item (GtkWidget *shell, GtkWidget *row, MetaWindowMenu *menu, MetaMenuOp op)
++{
++  MenuData *data = g_new (MenuData, 1);
++  data->menu = menu;
++  data->op = op;
++  g_signal_connect_data (row, "activate", G_CALLBACK (activate_cb), data,
++                         (GClosureNotify) g_free, 0);
++  gtk_menu_shell_append (GTK_MENU_SHELL (shell), row);
++  gtk_widget_show (row);
++}
++
++static void
++append_rule_group (GtkWidget *shell, MetaWindowMenu *menu, const char *label,
++                   const char *first_label, MetaMenuOp first,
++                   const char *second_label, MetaMenuOp second,
++                   MetaMenuOp checked, MetaMenuOp insensitive)
++{
++  GtkWidget *item = gtk_menu_item_new_with_mnemonic (label);
++  GtkWidget *group = gtk_menu_new ();
++  GtkWidget *a = gtk_radio_menu_item_new_with_mnemonic (NULL, first_label);
++  GtkWidget *b = gtk_radio_menu_item_new_with_mnemonic_from_widget (GTK_RADIO_MENU_ITEM (a),
++                                                                second_label);
++  gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), group);
++  gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM ((checked & second) ? b : a), TRUE);
++  gtk_widget_set_sensitive (a, !(insensitive & first));
++  gtk_widget_set_sensitive (b, !(insensitive & second));
++  gtk_widget_set_sensitive (item, (insensitive & (first | second)) != (first | second));
++  append_rule_item (group, a, menu, first);
++  append_rule_item (group, b, menu, second);
++  gtk_menu_shell_append (GTK_MENU_SHELL (shell), item);
++  gtk_widget_show (item);
++}
++
++static GtkWidget *
++window_settings_item (MetaWindowMenu *menu, MetaMenuOp checked_rules,
++                      MetaMenuOp insensitive)
++{
++  gboolean can_save = !(insensitive & META_MENU_OP_RULES);
++  static const struct
++  {
++    MetaMenuOp op;
++    const char *label;
++  } options[] = {
++    { META_MENU_OP_RULE_SIZE, N_("Remember Size") },
++    { META_MENU_OP_RULE_POSITION, N_("Remember Position and Monitor") },
++    { META_MENU_OP_RULE_WORKSPACE, N_("Remember Workspace") },
++    { META_MENU_OP_RULE_MAXIMIZED, N_("Open Maximized") },
++    { META_MENU_OP_RULE_BORDERLESS, N_("Hide Title Bar and Borders") },
++    { META_MENU_OP_RULE_FORGET, N_("Forget Saved Settings") }
++  };
++  GtkWidget *item = gtk_menu_item_new_with_mnemonic (_("Window Settin_gs"));
++  GtkWidget *submenu = gtk_menu_new ();
++
++  gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), submenu);
++  if (!can_save)
++    {
++      GtkWidget *notice = gtk_menu_item_new_with_label (
++          (insensitive & META_MENU_OP_RULE_IDENTITY)
++          ? _("This window has no usable application identity")
++          : _("Another matching window was opened first"));
++      gtk_widget_set_sensitive (notice, FALSE);
++      gtk_menu_shell_append (GTK_MENU_SHELL (submenu), notice);
++      gtk_widget_show (notice);
++    }
++
++  for (guint i = 0; i < G_N_ELEMENTS (options); i++)
++    {
++      GtkWidget *row;
++
++      if (options[i].op == META_MENU_OP_RULE_FORGET)
++        {
++          GtkWidget *separator = gtk_separator_menu_item_new ();
++          gtk_menu_shell_append (GTK_MENU_SHELL (submenu), separator);
++          gtk_widget_show (separator);
++          row = gtk_menu_item_new_with_label (_(options[i].label));
++          gtk_widget_set_sensitive (row, !(insensitive & META_MENU_OP_RULE_FORGET));
++        }
++      else
++        {
++          row = gtk_check_menu_item_new_with_label (_(options[i].label));
++          gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (row),
++                                          (checked_rules & options[i].op) != 0);
++        }
++
++      if (!can_save)
++        gtk_widget_set_sensitive (row, FALSE);
++
++      append_rule_item (submenu, row, menu, options[i].op);
++    }
++
++  append_rule_item (submenu, gtk_menu_item_new_with_mnemonic (_("Open _Config Folder")),
++                    menu, META_MENU_OP_RULE_OPEN_CONFIG);
++
++  append_rule_group (submenu, menu, _("Match _By"),
++                     _("App Window Identity"), META_MENU_OP_RULE_IDENTITY,
++                     _("_Exact Window Title"), META_MENU_OP_RULE_TITLE,
++                     checked_rules, insensitive);
++  append_rule_group (submenu, menu, _("Apply _To"),
++                     _("First Matching Window"), META_MENU_OP_RULE_FIRST,
++                     _("_All Matching Windows"), META_MENU_OP_RULE_ALL,
++                     checked_rules, insensitive);
++
++  if (!can_save && !(insensitive & META_MENU_OP_RULE_CLAIM))
++    append_rule_item (submenu, gtk_menu_item_new_with_label (_("Use This Window for Saved Settings")),
++                      menu, META_MENU_OP_RULE_CLAIM);
++  if (can_save && (checked_rules & (META_MENU_OP_RULE_SIZE | META_MENU_OP_RULE_POSITION |
++                                    META_MENU_OP_RULE_WORKSPACE)))
++    append_rule_item (submenu, gtk_menu_item_new_with_label (_("Save Current Size and Placement")),
++                      menu, META_MENU_OP_RULE_SAVE);
++
++  return item;
++}
++
+ MetaWindowMenu*
+ meta_window_menu_new   (MetaFrames         *frames,
+                         MetaMenuOp          ops,
+                         MetaMenuOp          insensitive,
++                        MetaMenuOp          checked_rules,
+                         Window              client_xwindow,
+                         unsigned long       active_workspace,
+                         int                 n_workspaces,
+@@ -430,6 +554,8 @@ meta_window_menu_new   (MetaFrames         *frames,
+                 else
+                   meta_verbose ("not creating workspace menu\n");
+             }
++          else if (menuitem.type == MENU_ITEM_RULES_LIST)
++            mi = window_settings_item (menu, checked_rules, insensitive);
+           else if (menuitem.type != MENU_ITEM_SEPARATOR)
+             {
+               MenuData *md;
+diff --git a/src/ui/menu.h b/src/ui/menu.h
+index 7af4ad8..0990a89 100644
+--- a/src/ui/menu.h
++++ b/src/ui/menu.h
+@@ -41,7 +41,7 @@ struct _MetaWindowMenu {
+ 	MetaMenuOp insensitive;
+ };
+ 
+-MetaWindowMenu* meta_window_menu_new(MetaFrames* frames, MetaMenuOp ops, MetaMenuOp insensitive, Window client_xwindow, unsigned long active_workspace, int n_workspaces, MetaWindowMenuFunc func, gpointer data);
++MetaWindowMenu* meta_window_menu_new(MetaFrames* frames, MetaMenuOp ops, MetaMenuOp insensitive, MetaMenuOp checked_rules, Window client_xwindow, unsigned long active_workspace, int n_workspaces, MetaWindowMenuFunc func, gpointer data);
+ void meta_window_menu_popup(MetaWindowMenu* menu, int root_x, int root_y, int button, guint32 timestamp);
+ void meta_window_menu_free(MetaWindowMenu* menu);
+ 
+diff --git a/src/ui/ui.c b/src/ui/ui.c
+index 7abfa45..cbdbbd1 100644
+--- a/src/ui/ui.c
++++ b/src/ui/ui.c
+@@ -503,13 +503,14 @@ meta_ui_window_menu_new  (MetaUI             *ui,
+                           Window              client_xwindow,
+                           MetaMenuOp          ops,
+                           MetaMenuOp          insensitive,
++                          MetaMenuOp          checked_rules,
+                           unsigned long       active_workspace,
+                           int                 n_workspaces,
+                           MetaWindowMenuFunc  func,
+                           gpointer            data)
+ {
+   return meta_window_menu_new (ui->frames,
+-                               ops, insensitive,
++                               ops, insensitive, checked_rules,
+                                client_xwindow,
+                                active_workspace,
+                                n_workspaces,

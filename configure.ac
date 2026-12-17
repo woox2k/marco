@@ -2,7 +2,7 @@ AC_PREREQ(2.58)
 
 m4_define([marco_major_version], [1])
 m4_define([marco_minor_version], [29])
-m4_define([marco_micro_version], [0])
+m4_define([marco_micro_version], [1])
 
 m4_define([marco_version],
           [marco_major_version.marco_minor_version.marco_micro_version])
@@ -419,9 +419,9 @@ fi
 
 AC_SUBST(GDK_PIXBUF_CSOURCE)
 
-AC_PATH_PROG(ZENITY, zenity, no)
-if test x"$ZENITY" = xno; then
-  AC_MSG_ERROR([zenity not found in your path - needed for dialogs])
+AC_PATH_PROGS(DIALOG, [xenity zenity], no)
+if test x"$DIALOG" = xno; then
+  AC_MSG_ERROR([neither xenity nor zenity found in your path - needed for dialogs])
 fi
 
 # Use yelp-tools:

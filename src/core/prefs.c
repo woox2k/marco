@@ -36,10 +36,6 @@
 
 #define MAX_REASONABLE_WORKSPACES 36
 
-#define MAX_COMMANDS (32 + NUM_EXTRA_COMMANDS)
-#define NUM_EXTRA_COMMANDS 2
-#define SCREENSHOT_COMMAND_IDX (MAX_COMMANDS - 2)
-#define WIN_SCREENSHOT_COMMAND_IDX (MAX_COMMANDS - 1)
 
 /* If you add a key, it needs updating in init() and in the GSettings
  * notify listener and of course in the .gschema file.
@@ -105,6 +101,7 @@ static gboolean raise_on_click = TRUE;
 static gboolean attach_modal_dialogs = FALSE;
 static char* current_theme = NULL;
 static int num_workspaces = 4;
+static gboolean dynamic_workspaces = FALSE;
 static MetaWrapStyle wrap_style = META_WRAP_NONE;
 static MetaActionTitlebar action_double_click_titlebar = META_ACTION_TITLEBAR_TOGGLE_MAXIMIZE;
 static MetaActionTitlebar action_middle_click_titlebar = META_ACTION_TITLEBAR_LOWER;
@@ -126,6 +123,8 @@ static int   icon_size   = META_DEFAULT_ICON_SIZE;
 static int   alt_tab_max_columns = META_DEFAULT_ALT_TAB_MAX_COLUMNS;
 static gboolean alt_tab_raise_windows = META_DEFAULT_ALT_TAB_RAISE_WINDOWS;
 static gboolean alt_tab_expand_to_fit_title = META_DEFAULT_ALT_TAB_EXPAND_TO_FIT_TITLE;
+static MetaMinimizedWindowPlacement alt_tab_minimized_placement = META_DEFAULT_ALT_TAB_MINIMIZED_PLACEMENT;
+static MetaUrgentWindowPlacement alt_tab_urgent_placement = META_DEFAULT_ALT_TAB_URGENT_PLACEMENT;
 static gboolean use_force_compositor_manager = FALSE;
 static gboolean force_compositor_manager = FALSE;
 static gboolean compositing_manager = FALSE;
@@ -353,6 +352,16 @@ static MetaEnumPreference preferences_enum[] =
       META_PREF_PLACEMENT_MODE,
       (gint *) &placement_mode,
     },
+    { "alt-tab-minimized-placement",
+      KEY_GENERAL_SCHEMA,
+      META_PREF_ALT_TAB_MINIMIZED_PLACEMENT,
+      (gint *) &alt_tab_minimized_placement,
+    },
+    { "alt-tab-urgent-placement",
+      KEY_GENERAL_SCHEMA,
+      META_PREF_ALT_TAB_URGENT_PLACEMENT,
+      (gint *) &alt_tab_urgent_placement,
+    },
     { NULL, NULL, 0, NULL },
   };
 
@@ -374,6 +383,12 @@ static MetaBoolPreference preferences_bool[] =
       KEY_GENERAL_SCHEMA,
       META_PREF_APPLICATION_BASED,
       NULL, /* feature is known but disabled */
+      FALSE,
+    },
+    { "dynamic-workspaces",
+      KEY_GENERAL_SCHEMA,
+      META_PREF_DYNAMIC_WORKSPACES,
+      &dynamic_workspaces,
       FALSE,
     },
     { "disable-workarounds",
@@ -1187,6 +1202,18 @@ meta_prefs_get_alt_tab_raise_windows (void)
   return alt_tab_raise_windows;
 }
 
+MetaMinimizedWindowPlacement
+meta_prefs_get_alt_tab_minimized_placement (void)
+{
+  return alt_tab_minimized_placement;
+}
+
+MetaUrgentWindowPlacement
+meta_prefs_get_alt_tab_urgent_placement (void)
+{
+  return alt_tab_urgent_placement;
+}
+
 gboolean
 meta_prefs_is_in_skip_list (char *class)
 {
@@ -1583,6 +1610,12 @@ meta_prefs_get_num_workspaces (void)
   return num_workspaces;
 }
 
+gboolean
+meta_prefs_get_dynamic_workspaces (void)
+{
+  return dynamic_workspaces;
+}
+
 MetaWrapStyle
 meta_prefs_get_wrap_style (void)
 {
@@ -1635,6 +1668,9 @@ meta_preference_to_string (MetaPreference pref)
 
     case META_PREF_NUM_WORKSPACES:
       return "NUM_WORKSPACES";
+
+    case META_PREF_DYNAMIC_WORKSPACES:
+      return "DYNAMIC_WORKSPACES";
 
     case META_PREF_WRAP_STYLE:
       return "WRAP_STYLE";
@@ -1716,6 +1752,12 @@ meta_preference_to_string (MetaPreference pref)
 
     case META_PREF_ALT_TAB_RAISE_WINDOWS:
       return "ALT_TAB_RAISE_WINDOWS";
+
+    case META_PREF_ALT_TAB_MINIMIZED_PLACEMENT:
+      return "ALT_TAB_MINIMIZED_PLACEMENT";
+
+    case META_PREF_ALT_TAB_URGENT_PLACEMENT:
+      return "ALT_TAB_URGENT_PLACEMENT";
 
     case META_PREF_COMPOSITING_MANAGER:
       return "COMPOSITING_MANAGER";
@@ -2053,6 +2095,10 @@ update_command (const char  *name,
         {
           i = WIN_SCREENSHOT_COMMAND_IDX;
         }
+      else if (strcmp (name, "command-area-screenshot") == 0)
+        {
+          i = AREA_SCREENSHOT_COMMAND_IDX;
+        }
       else
         {
           meta_topic (META_DEBUG_KEYBINDINGS,
@@ -2106,6 +2152,9 @@ meta_prefs_get_settings_key_for_command (int i)
       break;
     case WIN_SCREENSHOT_COMMAND_IDX:
       key = g_strdup (KEY_COMMAND_PREFIX "window-screenshot");
+      break;
+    case AREA_SCREENSHOT_COMMAND_IDX:
+      key = g_strdup (KEY_COMMAND_PREFIX "area-screenshot");
       break;
     default:
       key = g_strdup_printf (KEY_COMMAND_PREFIX"%d", i + 1);

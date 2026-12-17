@@ -656,6 +656,8 @@ void meta_window_get_work_area_all_xineramas    (MetaWindow    *window,
 void meta_window_get_current_tile_area         (MetaWindow    *window,
                                                 MetaRectangle *tile_area);
 
+MetaWindow* meta_window_find_tile_match        (MetaWindow    *window);
+
 gboolean meta_window_same_application (MetaWindow *window,
                                        MetaWindow *other_window);
 
@@ -701,11 +703,16 @@ const char* meta_window_get_startup_id (MetaWindow *window);
 void meta_window_recalc_features    (MetaWindow *window);
 void meta_window_recalc_window_type (MetaWindow *window);
 
+void meta_window_frame_size_changed (MetaWindow *window);
+void meta_window_update_net_frame_extents (MetaWindow *window);
+
 void meta_window_stack_just_below (MetaWindow *window,
                                    MetaWindow *below_this_one);
 
 void meta_window_set_user_time (MetaWindow *window,
                                 guint32     timestamp);
+
+guint32 meta_window_get_user_time (MetaWindow *window);
 
 void meta_window_set_demands_attention (MetaWindow *window);
 

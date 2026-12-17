@@ -2106,8 +2106,6 @@ process_tab_grab (MetaDisplay *display,
                       target_window->desc);
           display->mouse_mode = FALSE;
           meta_window_activate (target_window, event->xkey.time);
-          if (!target_window->on_all_workspaces)
-            meta_workspace_activate (target_window->workspace, event->xkey.time);
 
           meta_topic (META_DEBUG_KEYBINDINGS,
                       "Ending grab early so we can focus the target window\n");
@@ -2447,19 +2445,6 @@ error_on_command (int         command_index,
     }
 }
 
-static void
-set_display_setup_func (void *data)
-{
-  const char *screen_name = data;
-  char *full;
-
-  full = g_strdup_printf ("DISPLAY=%s", screen_name);
-
-  putenv (full);
-
-  /* do not free full, because putenv is lame */
-}
-
 static gboolean
 meta_spawn_command_line_async_on_screen (const gchar *command_line,
                                          MetaScreen  *screen,
@@ -2467,6 +2452,7 @@ meta_spawn_command_line_async_on_screen (const gchar *command_line,
 {
   gboolean retval;
   gchar **argv = NULL;
+  gchar **envp = NULL;
 
   g_return_val_if_fail (command_line != NULL, FALSE);
 
@@ -2475,15 +2461,20 @@ meta_spawn_command_line_async_on_screen (const gchar *command_line,
                            error))
     return FALSE;
 
+  envp = g_get_environ();
+  envp = g_environ_setenv(envp, "DISPLAY", screen->screen_name, TRUE);
+
   retval = g_spawn_async (NULL,
                           argv,
-                          NULL,
+                          envp,
                           G_SPAWN_SEARCH_PATH,
-                          set_display_setup_func,
-                          screen->screen_name,
+                          NULL,
+                          NULL,
                           NULL,
                           error);
+
   g_strfreev (argv);
+  g_strfreev (envp);
 
   return retval;
 }
@@ -2515,6 +2506,15 @@ handle_run_command (MetaDisplay    *display,
       g_free (s);
 
       return;
+    }
+
+  /* Release keyboard grabs immediately for screenshot commands that may need
+   * input grabbing. This prevents race conditions with applications like
+   * mate-screenshot that need to grab input for area selection.
+   */
+  if (which >= SCREENSHOT_COMMAND_IDX && which <= AREA_SCREENSHOT_COMMAND_IDX)
+    {
+      ungrab_keyboard (display, event->xkey.time);
     }
 
   err = NULL;
@@ -2703,23 +2703,34 @@ handle_move_to_center  (MetaDisplay    *display,
   const MetaXineramaScreenInfo* current;
   MetaRectangle work_area;
   MetaRectangle outer;
-  int orig_x, orig_y;
-  int frame_width, frame_height;
+  MetaFrameBorders borders;
+  int client_x, client_y;
 
   current = meta_screen_get_xinerama_for_window(screen, window);
   meta_window_get_work_area_for_xinerama (window,
                                           current->number,
                                           &work_area);
   meta_window_get_outer_rect (window, &outer);
-  meta_window_get_position (window, &orig_x, &orig_y);
 
-  frame_width = (window->frame ? window->frame->child_x : 0);
-  frame_height = (window->frame ? window->frame->child_y : 0);
+  center_rect_in_area (&outer, &work_area);
+
+  /* Convert frame position to client position */
+  if (window->frame)
+    {
+      meta_frame_calc_borders (window->frame, &borders);
+      client_x = outer.x + borders.visible.left;
+      client_y = outer.y + borders.visible.top;
+    }
+  else
+    {
+      client_x = outer.x;
+      client_y = outer.y;
+    }
 
   meta_window_move_resize (window,
           TRUE,
-          work_area.x + (work_area.width +frame_width -outer.width )/2,
-          work_area.y + (work_area.height+frame_height-outer.height)/2,
+          client_x,
+          client_y,
           window->rect.width,
           window->rect.height);
 }
@@ -3068,8 +3079,6 @@ do_choose_window (MetaDisplay    *display,
                       initial_selection->desc);
           display->mouse_mode = FALSE;
           meta_window_activate (initial_selection, event->xkey.time);
-          if (!initial_selection->on_all_workspaces)
-            meta_workspace_activate (initial_selection->workspace, event->xkey.time);
         }
       else if (meta_display_begin_grab_op (display,
                                            screen,
@@ -3099,8 +3108,6 @@ do_choose_window (MetaDisplay    *display,
               meta_display_end_grab_op (display, event->xkey.time);
               display->mouse_mode = FALSE;
               meta_window_activate (initial_selection, event->xkey.time);
-              if (!initial_selection->on_all_workspaces)
-                meta_workspace_activate (initial_selection->workspace, event->xkey.time);
             }
           else
             {

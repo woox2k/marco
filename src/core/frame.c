@@ -85,6 +85,7 @@ meta_window_ensure_frame (MetaWindow *window)
   frame->mapped = FALSE;
   frame->need_reapply_frame_shape = TRUE;
   frame->is_flashing = FALSE;
+  frame->borders_cached = FALSE;
 
   meta_verbose ("Frame geometry %d,%d  %dx%d\n",
                 frame->rect.x, frame->rect.y,
@@ -169,6 +170,7 @@ meta_window_destroy_frame (MetaWindow *window)
 {
   MetaFrame *frame;
   MetaFrameBorders borders;
+  int offset_x, offset_y;
 
   if (window->frame == NULL)
     return;
@@ -197,6 +199,24 @@ meta_window_destroy_frame (MetaWindow *window)
                   "Incrementing unmaps_pending on %s for reparent back to root\n", window->desc);
       window->unmaps_pending += 1;
     }
+
+  /* Account for window gravity when choosing where to place the client
+   * on the root window, so that re-managing it doesn't shift its
+   * position. StaticGravity clients (e.g. Qt) expect the client's own
+   * position; other gravities need the visible frame corner so that
+   * adjust_for_gravity() can add the borders back correctly.
+   */
+  if (window->size_hints.win_gravity == StaticGravity)
+    {
+      offset_x = frame->child_x;
+      offset_y = frame->child_y;
+    }
+  else
+    {
+      offset_x = borders.invisible.left;
+      offset_y = borders.invisible.top;
+    }
+
   XReparentWindow (window->display->xdisplay,
                    window->xwindow,
                    window->screen->xroot,
@@ -204,8 +224,8 @@ meta_window_destroy_frame (MetaWindow *window)
                     * coordinates here means we'll need to ensure a configure
                     * notify event is sent; see bug 399552.
                     */
-                   window->frame->rect.x + borders.invisible.left,
-                   window->frame->rect.y + borders.invisible.top);
+                   window->frame->rect.x + offset_x,
+                   window->frame->rect.y + offset_y);
   meta_error_trap_pop (window->display, FALSE);
 
   meta_ui_destroy_frame_window (window->screen->ui, frame->xwindow);
@@ -219,6 +239,8 @@ meta_window_destroy_frame (MetaWindow *window)
       cairo_region_destroy (window->frame_bounds);
       window->frame_bounds = NULL;
     }
+
+  meta_window_update_net_frame_extents (window);
 
   /* Move keybindings to window instead of frame */
   meta_window_grab_keys (window);
@@ -302,22 +324,51 @@ meta_frame_get_flags (MetaFrame *frame)
   return flags;
 }
 
-void
-meta_frame_borders_clear (MetaFrameBorders *self)
+static void
+clear_border (GtkBorder *border)
 {
-  self->visible.top = self->invisible.top = self->total.top = 0;
-  self->visible.bottom = self->invisible.bottom = self->total.bottom = 0;
-  self->visible.left = self->invisible.left = self->total.left = 0;
-  self->visible.right = self->invisible.right = self->total.right = 0;
+  border->left = 0;
+  border->right = 0;
+  border->top = 0;
+  border->bottom = 0;
+}
+
+void
+meta_frame_borders_clear (MetaFrameBorders *borders)
+{
+  clear_border (&borders->visible);
+  clear_border (&borders->shadow);
+  clear_border (&borders->resize);
+  clear_border (&borders->invisible);
+  clear_border (&borders->total);
 }
 
 void
 meta_frame_calc_borders (MetaFrame        *frame,
                          MetaFrameBorders *borders)
 {
-  meta_ui_get_frame_borders (frame->window->screen->ui,
-                             frame->xwindow,
-                             borders);
+  if (frame == NULL)
+    {
+      meta_frame_borders_clear (borders);
+    }
+  else
+    {
+      if (!frame->borders_cached)
+        {
+          meta_ui_get_frame_borders (frame->window->screen->ui,
+                                     frame->xwindow,
+                                     &frame->cached_borders);
+          frame->borders_cached = TRUE;
+        }
+
+      *borders = frame->cached_borders;
+   }
+}
+
+void
+meta_frame_clear_cached_borders (MetaFrame *frame)
+{
+  frame->borders_cached = FALSE;
 }
 
 static gboolean

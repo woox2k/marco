@@ -225,6 +225,19 @@ typedef enum
 
 typedef enum
 {
+  META_MINIMIZED_WINDOW_PLACEMENT_MRU,
+  META_MINIMIZED_WINDOW_PLACEMENT_END,
+  META_MINIMIZED_WINDOW_PLACEMENT_HIDDEN
+} MetaMinimizedWindowPlacement;
+
+typedef enum
+{
+  META_URGENT_WINDOW_PLACEMENT_START,
+  META_URGENT_WINDOW_PLACEMENT_MRU
+} MetaUrgentWindowPlacement;
+
+typedef enum
+{
   META_FRAME_TYPE_NORMAL,
   META_FRAME_TYPE_DIALOG,
   META_FRAME_TYPE_MODAL_DIALOG,
@@ -324,15 +337,11 @@ struct _MetaButtonLayout
 typedef struct _MetaFrameBorders MetaFrameBorders;
 struct _MetaFrameBorders
 {
-  /* The frame border is made up of two pieces - an inner visible portion
-   * and an outer portion that is invisible but responds to events.
-   */
-  GtkBorder visible;
-  GtkBorder invisible;
-
-  /* For convenience, we have a "total" border which is equal to the sum
-   * of the two borders above. */
-  GtkBorder total;
+  GtkBorder visible;   /* Visible window frame decoration */
+  GtkBorder shadow;    /* Extra size needed for shadow */
+  GtkBorder resize;    /* Extra size used for resize cursor area */
+  GtkBorder invisible; /* Max of shadow and resize borders */
+  GtkBorder total;     /* Sum of visible and invisible borders */
 };
 
 /* sets all dimensions to zero */
@@ -346,7 +355,7 @@ void meta_frame_borders_clear (MetaFrameBorders *self);
 #define META_MINI_ICON_WIDTH 16
 #define META_MINI_ICON_HEIGHT 16
 
-#define META_DEFAULT_ICON_NAME "preferences-desktop-theme"
+#define META_DEFAULT_ICON_NAME "application-x-executable"
 
 #define META_PRIORITY_PREFS_NOTIFY   (G_PRIORITY_DEFAULT_IDLE + 10)
 #define META_PRIORITY_WORK_AREA_HINT (G_PRIORITY_DEFAULT_IDLE + 15)
@@ -373,5 +382,7 @@ typedef enum
 
 #define META_DEFAULT_ALT_TAB_RAISE_WINDOWS FALSE
 #define META_DEFAULT_ALT_TAB_EXPAND_TO_FIT_TITLE FALSE
+#define META_DEFAULT_ALT_TAB_MINIMIZED_PLACEMENT META_MINIMIZED_WINDOW_PLACEMENT_END
+#define META_DEFAULT_ALT_TAB_URGENT_PLACEMENT META_URGENT_WINDOW_PLACEMENT_START
 
 #endif

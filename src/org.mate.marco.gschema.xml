@@ -41,6 +41,15 @@
     <value value="1" nick="pointer"/>
     <value value="2" nick="manual"/>
   </enum>
+  <enum id="org.mate.Marco.MinimizedWindowPlacement">
+    <value nick="mru" value="0"/>
+    <value nick="end" value="1"/>
+    <value nick="hidden" value="2"/>
+  </enum>
+  <enum id="org.mate.Marco.UrgentWindowPlacement">
+    <value nick="start" value="0"/>
+    <value nick="mru" value="1"/>
+  </enum>
 
   <schema id="org.mate.Marco" path="/org/mate/marco/">
     <child name="general" schema="org.mate.Marco.general"/>
@@ -142,6 +151,11 @@
       <summary>Number of workspaces</summary>
       <description>Number of workspaces. Must be more than zero, and has a fixed maximum to prevent making the desktop unusable by accidentally asking for too many workspaces.</description>
     </key>
+    <key name="dynamic-workspaces" type="b">
+      <default>false</default>
+      <summary>Enable dynamic workspaces</summary>
+      <description>If true, workspaces are automatically created and deleted as needed. A new workspace is created when there are no empty ones, and empty workspaces are deleted when there is more than one empty workspace.</description>
+    </key>
     <key name="wrap-style" enum="org.mate.Marco.WrapStyle">
       <default>'no wrap'</default>
       <summary>Workspace wrap style</summary>
@@ -238,6 +252,16 @@
         <default>false</default>
         <summary>Raise windows to surface while cycling alt-tab popup</summary>
         <description>While using the popup window, selected windows will be raised to make them easy to identify.</description>
+    </key>
+    <key name="alt-tab-minimized-placement" enum="org.mate.Marco.MinimizedWindowPlacement">
+        <default>'end'</default>
+        <summary>Minimized window placement</summary>
+        <description>Where to show minimized windows: mix in MRU order, show last (default), or hide completely.</description>
+    </key>
+    <key name="alt-tab-urgent-placement" enum="org.mate.Marco.UrgentWindowPlacement">
+        <default>'start'</default>
+        <summary>Urgent window placement</summary>
+        <description>Where to show urgent windows: first (default) or mixed in MRU order.</description>
     </key>
   </schema>
 
@@ -665,6 +689,11 @@
       <summary>Take a screenshot of a window</summary>
       <description>The format looks like "&lt;Control&gt;a" or "&lt;Shift&gt;&lt;Alt&gt;F1". The parser is fairly liberal and allows lower or upper case, and also abbreviations such as "&lt;Ctl&gt;" and "&lt;Ctrl&gt;". If you set the option to the special string "disabled", then there will be no keybinding for this action.</description>
     </key>
+    <key name="run-command-area-screenshot" type="s">
+      <default>'&lt;Shift&gt;Print'</default>
+      <summary>Take a screenshot of an area</summary>
+      <description>The format looks like "&lt;Control&gt;a" or "&lt;Shift&gt;&lt;Alt&gt;F1". The parser is fairly liberal and allows lower or upper case, and also abbreviations such as "&lt;Ctl&gt;" and "&lt;Ctrl&gt;". If you set the option to the special string "disabled", then there will be no keybinding for this action.</description>
+    </key>
     <key name="run-command-terminal" type="s">
       <default>'disabled'</default>
       <summary>Run a terminal</summary>
@@ -747,6 +776,11 @@
       <default>'mate-screenshot --window'</default>
       <summary>The window screenshot command</summary>
       <description>The /apps/marco/global_keybindings/run_command_window_screenshot key defines a keybinding which causes the command specified by this setting to be invoked.</description>
+    </key>
+    <key name="command-area-screenshot" type="s">
+      <default>'mate-screenshot --area'</default>
+      <summary>The area screenshot command</summary>
+      <description>The /apps/marco/global_keybindings/run_command_area_screenshot key defines a keybinding which causes the command specified by this setting to be invoked.</description>
     </key>
   </schema>
 

@@ -3,8 +3,8 @@
 # Contributor: Martin Wimpress <code@flexion.org>
 
 pkgname=marco
-pkgver=1.29.0
-pkgrel=2.5
+pkgver=1.29.1
+pkgrel=1.1
 pkgdesc="MATE default window manager"
 arch=(x86_64)
 url='https://github.com/mate-desktop/marco'
@@ -36,7 +36,7 @@ depends=(
   mate-settings-daemon
   pango
   startup-notification
-  zenity
+  xenity
 )
 makedepends=(
   git
@@ -44,34 +44,19 @@ makedepends=(
   yelp-tools
 )
 groups=(mate)
+_upstream_commit=c418945a149adc14df89cba3ae5bb7a9d5201c87
 source=(
-  "git+https://github.com/mate-desktop/marco.git#tag=v$pkgver"
-  marco-zenity-fix.patch
-  marco-fullscreen-monitor.patch
-  marco-persistent-window-settings.patch
+  "git+https://github.com/mate-desktop/marco.git#commit=$_upstream_commit"
+  marco-fork.patch
 )
 b2sums=(
-  a7c96ed0a679ba9d6ed178b6e452d24537a76f71e73d221b06a85e9f5328dc9c4b6f04cd1074c5637dfd9f82f2dd511a25e7f0b6d14a68ef5feef62a563d152e
-  850c0c63ca1a14e8a0c112d70bde9f7dd8905ffdecfd8a8c5b206d61515f540e5beecbc7a042080e33b7d7800175ec6a9966a6069abdbc083c4d839235eb1fbe
-  bb75277b48aea301341842a66804655e8a0ad563c3796fad696a72d71ee0bae2877955224f0ad81281750257d1a1c1f5a2a98b29978427f2c270df414addf5ce
-  7b6f446e2569a0a226c4462729c4dcde8a32e54fe4678d57ecc676cafe1dcffd4050e663ec9a9f765d11ccd0e503005b9cd55e2264874df6e8beab494a43d33b
+  SKIP
+  1328d89116d16832b704fbd22ec227b55f1da90038e272885a0b4f3dd537e258de3d152ed49d28638bbaeaa8c1aa2a2d09f3355eb485859f1c83a7535f8ff62f
 )
 
 prepare() {
-  cd $pkgname
-
-  # Change default icon from preferences-desktop-theme to application-x-executable
-  # https://github.com/mate-desktop/marco/pull/836
-  git cherry-pick -n 2db9ab174696a9ea88ad1bfd0043fdf6ca5db489
-
-  # Remove unavailable zenity options
-  # https://github.com/mate-desktop/marco/pull/845
-  git apply -3 ../marco-zenity-fix.patch
-
-  git apply ../marco-fullscreen-monitor.patch
-
-  git apply ../marco-persistent-window-settings.patch
-
+  cd "$pkgname"
+  git apply "../marco-fork.patch"
   autoreconf -fiv
 }
 

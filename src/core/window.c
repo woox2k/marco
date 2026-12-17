@@ -60,7 +60,6 @@
 static int destroying_windows_disallowed = 0;
 
 static void     update_sm_hints           (MetaWindow     *window);
-static void     update_net_frame_extents  (MetaWindow     *window);
 static void     recalc_window_type        (MetaWindow     *window);
 static void     recalc_window_features    (MetaWindow     *window);
 static void     invalidate_work_areas     (MetaWindow     *window);
@@ -718,6 +717,8 @@ meta_window_new_with_attrs (MetaDisplay       *display,
 
   if (window->decorated)
     meta_window_ensure_frame (window);
+  else
+    meta_window_update_net_frame_extents (window);
 
   meta_window_grab_keys (window);
   if (window->type != META_WINDOW_DOCK)
@@ -2197,6 +2198,14 @@ meta_window_show (MetaWindow *window)
           if (!window->placed)
             window->denied_focus_and_not_transient = TRUE;
         }
+      else if (window->type == META_WINDOW_MODAL_DIALOG)
+        {
+          /* Keep the non-modal transient behavior from 6ea23df for GTK
+           * popups and VLC controls, but focus modal dialogs that block
+           * the focused ancestor.
+           */
+          takes_focus_on_map = TRUE;
+        }
     }
 
   if (!window->placed)
@@ -2632,6 +2641,8 @@ meta_window_maximize_internal (MetaWindow        *window,
   window->maximized_vertically =
     window->maximized_vertically   || maximize_vertically;
 
+  meta_window_frame_size_changed (window);
+
   /* Fix for #336850: If the frame shape isn't reapplied, it is
    * possible that the frame will retains its rounded corners. That
    * happens if the client's size when maximized equals the unmaximized
@@ -2752,9 +2763,12 @@ meta_window_tile (MetaWindow *window)
            window->tile_mode == META_TILE_TOP_RIGHT ||
            window->tile_mode == META_TILE_TOP_LEFT)
     {
-      MetaRectangle *saved_rect = NULL;
-      saved_rect = &window->saved_rect;
-      meta_window_maximize_internal (window, META_MAXIMIZE_HORIZONTAL, saved_rect);
+      /* Corner-tiled windows should not be maximized in any direction.
+       * Don't modify saved_rect to preserve it when corner-tiling a
+       * maximized window. Make sure both maximized flags are cleared
+       * so _NET_WM_STATE doesn't get MAXIMIZED_HORZ or MAXIMIZED_VERT set. */
+      window->maximized_horizontally = FALSE;
+      window->maximized_vertically = FALSE;
     }
   else
     meta_window_save_rect (window);
@@ -2764,7 +2778,15 @@ meta_window_tile (MetaWindow *window)
    */
   meta_window_queue (window, META_QUEUE_MOVE_RESIZE);
 
+  /* Clear cached frame bounds that depend on invisible border calculations */
+  if (window->frame_bounds)
+    {
+      cairo_region_destroy (window->frame_bounds);
+      window->frame_bounds = NULL;
+    }
+
   set_allowed_actions_hint (window);
+  set_net_wm_state (window);
 }
 
 void
@@ -2846,6 +2868,8 @@ meta_window_unmaximize (MetaWindow        *window,
         window->maximized_horizontally && !unmaximize_horizontally;
       window->maximized_vertically =
         window->maximized_vertically   && !unmaximize_vertically;
+
+      meta_window_frame_size_changed (window);
 
       /* Unmaximize to the saved_rect position in the direction(s)
        * being unmaximized.
@@ -3009,6 +3033,8 @@ meta_window_make_above (MetaWindow  *window)
   meta_window_update_layer (window);
   meta_window_raise (window);
   set_net_wm_state (window);
+
+  meta_window_frame_size_changed (window);
 }
 
 void
@@ -3018,6 +3044,8 @@ meta_window_unmake_above (MetaWindow  *window)
   meta_window_raise (window);
   meta_window_update_layer (window);
   set_net_wm_state (window);
+
+  meta_window_frame_size_changed (window);
 }
 
 void
@@ -3148,7 +3176,8 @@ meta_window_shade (MetaWindow  *window,
     {
       window->shaded = TRUE;
 
-      meta_window_queue(window, META_QUEUE_MOVE_RESIZE | META_QUEUE_CALC_SHOWING);
+      meta_window_queue (window, META_QUEUE_MOVE_RESIZE | META_QUEUE_CALC_SHOWING);
+      meta_window_frame_size_changed (window);
 
       set_allowed_actions_hint (window);
 
@@ -3173,7 +3202,9 @@ meta_window_unshade (MetaWindow  *window,
   if (window->shaded)
     {
       window->shaded = FALSE;
-      meta_window_queue(window, META_QUEUE_MOVE_RESIZE | META_QUEUE_CALC_SHOWING);
+
+      meta_window_queue (window, META_QUEUE_MOVE_RESIZE | META_QUEUE_CALC_SHOWING);
+      meta_window_frame_size_changed (window);
 
       set_allowed_actions_hint (window);
 
@@ -3267,6 +3298,10 @@ window_activate (MetaWindow     *window,
          the source window.  */
       meta_window_change_workspace (window, workspace);
     }
+  else
+    {
+      meta_workspace_activate_with_focus(workspace, window, timestamp);
+    }
 
   if (window->shaded)
     meta_window_unshade (window, timestamp);
@@ -3291,11 +3326,14 @@ void
 meta_window_activate (MetaWindow     *window,
                       guint32         timestamp)
 {
+  MetaWorkspace *workspace;
+
+  workspace = window->on_all_workspaces ? NULL : window->workspace;
   /* We're not really a pager, but the behavior we want is the same as if
    * we were such.  If we change the pager behavior later, we could revisit
    * this and just add extra flags to window_activate.
    */
-  window_activate (window, timestamp, META_CLIENT_TYPE_PAGER, NULL);
+  window_activate (window, timestamp, META_CLIENT_TYPE_PAGER, workspace);
 }
 
 void
@@ -3804,7 +3842,7 @@ meta_window_move_resize_internal (MetaWindow          *window,
       window->frame->right_width = borders.total.right;
       window->frame->bottom_height = borders.total.bottom;
 
-      update_net_frame_extents (window);
+      meta_window_update_net_frame_extents (window);
     }
 
   /* See ICCCM 4.1.5 for when to send ConfigureNotify */
@@ -4286,14 +4324,17 @@ meta_window_get_xor_rect (MetaWindow          *window,
 {
   if (window->frame)
     {
-      xor_rect->x = grab_wireframe_rect->x - window->frame->child_x;
-      xor_rect->y = grab_wireframe_rect->y - window->frame->child_y;
-      xor_rect->width = grab_wireframe_rect->width + window->frame->child_x + window->frame->right_width;
+      MetaFrameBorders borders;
+      meta_frame_calc_borders (window->frame, &borders);
+
+      xor_rect->x = grab_wireframe_rect->x - window->frame->child_x + borders.invisible.left;
+      xor_rect->y = grab_wireframe_rect->y - window->frame->child_y + borders.invisible.top;
+      xor_rect->width = grab_wireframe_rect->width + window->frame->child_x + window->frame->right_width - borders.invisible.left - borders.invisible.right;
 
       if (window->shaded)
-        xor_rect->height = window->frame->child_y;
+        xor_rect->height = window->frame->child_y - borders.invisible.top;
       else
-        xor_rect->height = grab_wireframe_rect->height + window->frame->child_y + window->frame->bottom_height;
+        xor_rect->height = grab_wireframe_rect->height + window->frame->child_y + window->frame->bottom_height - borders.invisible.top - borders.invisible.bottom;
     }
   else
     *xor_rect = *grab_wireframe_rect;
@@ -4608,6 +4649,8 @@ window_stick_impl (MetaWindow  *window)
    */
   window->on_all_workspaces = TRUE;
 
+  meta_window_frame_size_changed (window);
+
   /* We do, however, change the MRU lists of all the workspaces
    */
   tmp = window->screen->workspaces;
@@ -4637,6 +4680,8 @@ window_unstick_impl (MetaWindow  *window)
   /* Revert to window->workspaces */
 
   window->on_all_workspaces = FALSE;
+
+  meta_window_frame_size_changed (window);
 
   /* Remove window from MRU lists that it doesn't belong in */
   tmp = window->screen->workspaces;
@@ -4704,8 +4749,8 @@ meta_window_get_net_wm_desktop (MetaWindow *window)
     return meta_workspace_index (window->workspace);
 }
 
-static void
-update_net_frame_extents (MetaWindow *window)
+void
+meta_window_update_net_frame_extents (MetaWindow *window)
 {
   unsigned long data[4] = { 0, 0, 0, 0 };
 
@@ -5035,7 +5080,7 @@ meta_window_move_resize_request (MetaWindow *window,
        * workarea smaller than the monitor.
        */
       if (meta_prefs_get_force_fullscreen() &&
-          (window->decorated || !meta_window_is_client_decorated (window)) &&
+          (!window->decorated && !meta_window_is_client_decorated (window)) &&
           meta_rectangle_equal (&rect, &xinerama_info->rect) &&
           window->has_fullscreen_func &&
           !window->fullscreen)
@@ -5664,6 +5709,7 @@ static void
 meta_window_appears_focused_changed (MetaWindow *window)
 {
   set_net_wm_state (window);
+  meta_window_frame_size_changed (window);
 
   if (window->frame)
     meta_frame_queue_draw (window->frame);
@@ -6660,6 +6706,13 @@ recalc_window_type (MetaWindow *window)
     }
 }
 
+void
+meta_window_frame_size_changed (MetaWindow *window)
+{
+  if (window->frame)
+    meta_frame_clear_cached_borders (window->frame);
+}
+
 static void
 set_allowed_actions_hint (MetaWindow *window)
 {
@@ -6954,6 +7007,8 @@ recalc_window_features (MetaWindow *window)
       old_has_shade_func != window->has_shade_func       ||
       old_always_sticky != window->always_sticky)
     set_allowed_actions_hint (window);
+
+  meta_window_frame_size_changed (window);
 
   /* FIXME perhaps should ensure if we don't have a shade func,
    * we aren't shaded, etc.
@@ -7948,6 +8003,34 @@ update_resize (MetaWindow *window,
   gravity = meta_resize_gravity_from_grab_op (window->display->grab_op);
   g_assert (gravity >= 0);
 
+  /* Clamp resize to respect the minimum size of the matched window */
+  if (window->display->grab_tile_match != NULL)
+    {
+      MetaWindow *match = window->display->grab_tile_match;
+      MetaRectangle work_area;
+      MetaFrameBorders borders;
+      int max_primary_width;
+      int primary_borders_w = 0;
+      int match_borders_w = 0;
+
+      meta_window_get_work_area_for_xinerama (window,
+                                              window->tile_monitor_number,
+                                              &work_area);
+
+      /* Use visible borders only since invisible borders overlap between
+       * adjacent tiled windows and don't consume work area space */
+      meta_frame_calc_borders (window->frame, &borders);
+      primary_borders_w = borders.visible.left + borders.visible.right;
+
+      meta_frame_calc_borders (match->frame, &borders);
+      match_borders_w = borders.visible.left + borders.visible.right;
+
+      max_primary_width = work_area.width - primary_borders_w -
+                          match->size_hints.min_width - match_borders_w;
+      if (new_w > max_primary_width)
+        new_w = max_primary_width;
+    }
+
   /* Do any edge resistance/snapping */
   meta_window_edge_resistance_for_resize (window,
                                           old.width,
@@ -7980,6 +8063,61 @@ update_resize (MetaWindow *window,
        */
       if (old.width != new_w || old.height != new_h)
         meta_window_resize_with_gravity (window, TRUE, new_w, new_h, gravity);
+    }
+
+  /* Resize matching tiled window */
+  if (window->display->grab_tile_match != NULL && !window->display->grab_wireframe_active)
+    {
+      MetaWindow *match = window->display->grab_tile_match;
+
+      /* Validate match is still valid */
+      if (!match->tiled || match->minimized || match->workspace != window->workspace)
+        {
+          window->display->grab_tile_match = NULL;
+        }
+      else
+        {
+          MetaRectangle work_area;
+          MetaFrameBorders borders;
+          int match_gravity;
+          int match_width;
+          int primary_borders_w = 0;
+          int match_borders_w = 0;
+
+          meta_window_get_work_area_for_xinerama (window,
+                                                  window->tile_monitor_number,
+                                                  &work_area);
+
+          /* Use visible borders only since invisible borders overlap between
+           * adjacent tiled windows and don't consume work area space */
+          meta_frame_calc_borders (window->frame, &borders);
+          primary_borders_w = borders.visible.left + borders.visible.right;
+
+          meta_frame_calc_borders (match->frame, &borders);
+          match_borders_w = borders.visible.left + borders.visible.right;
+
+          /* Match client width */
+          match_width = work_area.width - window->rect.width - primary_borders_w - match_borders_w;
+
+          /* Determine what gravity to use regardless of
+           * whether it's corner tiled or edge tiled. */
+          if (match->tile_mode == META_TILE_LEFT ||
+              match->tile_mode == META_TILE_TOP_LEFT ||
+              match->tile_mode == META_TILE_BOTTOM_LEFT)
+            match_gravity = WestGravity;
+          else
+            match_gravity = EastGravity;
+
+          /* Do the actual resize of the matching window */
+          if (match_width >= match->size_hints.min_width)
+            {
+              match->tile_resized = TRUE;
+              meta_window_resize_with_gravity (match, TRUE,
+                                               match_width,
+                                               match->rect.height, /* keep original height */
+                                               match_gravity);
+            }
+        }
     }
 
   /* Store the latest resize time, if we actually resized. */
@@ -8398,6 +8536,92 @@ meta_window_get_current_tile_area (MetaWindow    *window,
     tile_area->y += tile_area->height;
 
   tile_area->width = width;
+}
+
+MetaWindow*
+meta_window_find_tile_match (MetaWindow *window)
+{
+  MetaTileMode opposite_mode;
+  GList *windows, *l;
+
+  if (!window->tiled || !window->frame)
+    return NULL;
+
+  switch (window->tile_mode)
+    {
+    case META_TILE_LEFT:
+      opposite_mode = META_TILE_RIGHT;
+      break;
+    case META_TILE_RIGHT:
+      opposite_mode = META_TILE_LEFT;
+      break;
+    case META_TILE_TOP_LEFT:
+      opposite_mode = META_TILE_TOP_RIGHT;
+      break;
+    case META_TILE_TOP_RIGHT:
+      opposite_mode = META_TILE_TOP_LEFT;
+      break;
+    case META_TILE_BOTTOM_LEFT:
+      opposite_mode = META_TILE_BOTTOM_RIGHT;
+      break;
+    case META_TILE_BOTTOM_RIGHT:
+      opposite_mode = META_TILE_BOTTOM_LEFT;
+      break;
+    default:
+      return NULL;
+    }
+
+  /* Use stack list and iterate backwards since meta_stack_list_windows returns
+   * bottom-to-top order. We want to match the most likely visible window */
+  windows = meta_stack_list_windows (window->screen->stack, window->workspace);
+
+  for (l = g_list_last (windows); l != NULL; l = l->prev)
+    {
+      MetaWindow *candidate = l->data;
+
+      /* Skip itself, non-tiled windows, and windows without frames (e.g. docks, etc.) */
+      if (candidate == window || !candidate->tiled || !candidate->frame)
+        continue;
+
+      /* Skip windows that don't match the opposite tile mode */
+      if (candidate->tile_mode != opposite_mode)
+        continue;
+
+      /* Skip windows on different monitors */
+      if (candidate->tile_monitor_number != window->tile_monitor_number)
+        continue;
+
+      /* Skip windows not visible in the current workspace (e.g. minimized) */
+      if (!meta_window_showing_on_its_workspace (candidate))
+        continue;
+
+      /* Since windows can be tiled at different sizes, we verify that their
+       * edges touch (or at least are close enough) */
+      MetaRectangle win_rect, cand_rect;
+      int tolerance = 8; /* pixels */
+
+      meta_window_get_outer_rect (window, &win_rect);
+      meta_window_get_outer_rect (candidate, &cand_rect);
+
+      if (window->tile_mode == META_TILE_LEFT ||
+          window->tile_mode == META_TILE_TOP_LEFT ||
+          window->tile_mode == META_TILE_BOTTOM_LEFT)
+      {
+        if (ABS (win_rect.x + win_rect.width - cand_rect.x) > tolerance)
+          continue;
+      }
+      else
+      {
+        if (ABS (cand_rect.x + cand_rect.width - win_rect.x) > tolerance)
+          continue;
+      }
+
+      g_list_free (windows);
+      return candidate;
+    }
+
+  g_list_free (windows);
+  return NULL;
 }
 
 gboolean
@@ -8913,6 +9137,12 @@ meta_window_set_user_time (MetaWindow *window,
           __window_is_terminal (window))
         window->display->allow_terminal_deactivation = FALSE;
     }
+}
+
+guint32
+meta_window_get_user_time (MetaWindow *window)
+{
+  return window->net_wm_user_time;
 }
 
 /* Sets the demands_attention hint on a window, but only

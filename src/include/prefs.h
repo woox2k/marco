@@ -29,6 +29,12 @@
 #include "common.h"
 #include <pango/pango-font.h>
 
+#define MAX_COMMANDS (32 + NUM_EXTRA_COMMANDS)
+#define NUM_EXTRA_COMMANDS 3
+#define SCREENSHOT_COMMAND_IDX (MAX_COMMANDS - 3)
+#define WIN_SCREENSHOT_COMMAND_IDX (MAX_COMMANDS - 2)
+#define AREA_SCREENSHOT_COMMAND_IDX (MAX_COMMANDS - 1)
+
 typedef enum
 {
   META_PREF_MOUSE_BUTTON_MODS,
@@ -46,6 +52,7 @@ typedef enum
   META_PREF_THEME,
   META_PREF_TITLEBAR_FONT,
   META_PREF_NUM_WORKSPACES,
+  META_PREF_DYNAMIC_WORKSPACES,
   META_PREF_WRAP_STYLE,
   META_PREF_APPLICATION_BASED,
   META_PREF_KEYBINDINGS,
@@ -66,6 +73,8 @@ typedef enum
   META_PREF_ALT_TAB_MAX_COLUMNS,
   META_PREF_ALT_TAB_RAISE_WINDOWS,
   META_PREF_ALT_TAB_EXPAND_TO_FIT_TITLE,
+  META_PREF_ALT_TAB_MINIMIZED_PLACEMENT,
+  META_PREF_ALT_TAB_URGENT_PLACEMENT,
   META_PREF_COMPOSITING_MANAGER,
   META_PREF_COMPOSITING_FAST_ALT_TAB,
   META_PREF_RESIZE_WITH_RIGHT_BUTTON,
@@ -101,6 +110,7 @@ const char*                 meta_prefs_get_theme              (void);
 /* returns NULL if GTK default should be used */
 const PangoFontDescription* meta_prefs_get_titlebar_font      (void);
 int                         meta_prefs_get_num_workspaces     (void);
+gboolean                    meta_prefs_get_dynamic_workspaces (void);
 gboolean                    meta_prefs_get_application_based  (void);
 gboolean                    meta_prefs_get_disable_workarounds (void);
 gboolean                    meta_prefs_get_auto_raise         (void);
@@ -143,6 +153,8 @@ int         meta_prefs_get_icon_size         (void);
 int         meta_prefs_get_alt_tab_max_columns (void);
 gboolean    meta_prefs_get_alt_tab_expand_to_fit_title (void);
 gboolean    meta_prefs_get_alt_tab_raise_windows (void);
+MetaMinimizedWindowPlacement meta_prefs_get_alt_tab_minimized_placement (void);
+MetaUrgentWindowPlacement   meta_prefs_get_alt_tab_urgent_placement (void);
 gboolean    meta_prefs_get_compositing_manager (void);
 gboolean    meta_prefs_get_compositing_fast_alt_tab (void);
 gboolean    meta_prefs_get_center_new_windows  (void);
